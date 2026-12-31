@@ -1,5 +1,6 @@
 /* ============================================================
- * ECODIM — ECC 3e CBCA (Socle PWA / Étape 2 / v2.0.0)
+ * ECODIM MINENFANT, Paroisse de Limete — ECC 3e CBCA
+ * Socle PWA / Thème beige & chocolat (v2.2.0)
  * IndexedDB + Service Worker + Connexion Option B
  * Aucun code PIN n'est stocké en clair dans ce dépôt public.
  * ============================================================ */
@@ -7,7 +8,7 @@
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.1.0';
+const PWA_VERSION = '2.2.0';
 
 const state = {
   db: null,
@@ -191,10 +192,11 @@ function updateNetworkUI() {
     el.classList.add(online ? 'pill-online' : 'pill-offline');
     el.innerHTML = '<span class="pill-dot"></span><span>' + (online ? 'En ligne' : 'Hors ligne') + '</span>';
   });
+  const pendingText = state.outbox.length + ' en attente';
   const pendingEl = $('top-pending-pill');
-  if (pendingEl) {
-    pendingEl.textContent = state.outbox.length + ' en attente';
-  }
+  if (pendingEl) pendingEl.textContent = pendingText;
+  const heroPendingEl = $('hero-pending-pill');
+  if (heroPendingEl) heroPendingEl.textContent = pendingText;
 }
 
 async function loadLocalState() {
@@ -348,7 +350,7 @@ async function handlePingTest() {
   }
 }
 
-/* ---------- Synchronisation lecture (Étape 2) ---------- */
+/* ---------- Synchronisation lecture ---------- */
 
 async function syncFromServer(silent) {
   if (!state.session || state.syncing) return;
@@ -425,6 +427,8 @@ function enterApp() {
     ? 'ECC 3ᵉ CBCA • Responsable (Toutes classes)'
     : 'ECC 3ᵉ CBCA • ' + classeLabel(state.session.classeScope);
 
+  if ($('top-pwa-ver')) $('top-pwa-ver').textContent = 'v' + PWA_VERSION;
+
   document.querySelectorAll('[data-admin-only="true"]').forEach((el) => {
     el.classList.toggle('hidden', !isAdmin);
   });
@@ -482,9 +486,9 @@ function renderHome() {
   const presencesCount = getScopedPresences().length;
 
   const installBlock = isStandalone()
-    ? '<div class="install-box">✅ Application déjà installée sur cet appareil (mode plein écran).</div>'
+    ? '<div class="install-box">Application déjà installée sur cet appareil (mode plein écran).</div>'
     : (state.deferredInstallPrompt
-        ? '<div class="install-box">Installez <strong>ECODIM</strong> sur votre écran d’accueil pour l’ouvrir comme une vraie application, même sans internet.<br><button id="btn-install-pwa" type="button" class="btn btn-accent btn-sm" style="margin-top:8px;">📲 Installer l’application</button></div>'
+        ? '<div class="install-box">Installez <strong>ECODIM</strong> sur votre écran d’accueil pour l’ouvrir comme une vraie application, même sans internet.<br><button id="btn-install-pwa" type="button" class="btn btn-accent btn-sm" style="margin-top:8px;">Installer l’application</button></div>'
         : '<div class="install-box"><strong>Installer sur téléphone :</strong><br>• <strong>Android (Chrome) :</strong> menu <strong>⋮</strong> → <strong>Installer l’application</strong> ou <strong>Ajouter à l’écran d’accueil</strong>.<br>• <strong>iPhone (Safari) :</strong> bouton <strong>Partager</strong> → <strong>Sur l’écran d’accueil</strong>.</div>');
 
   const classCards = classesToShow.map((c) => {
@@ -505,54 +509,52 @@ function renderHome() {
 
   $('view-container').innerHTML = `
     <div class="hero-card">
-      <div>
-        <h2>Bonjour, ${esc(state.session.moniteur)} !</h2>
-        <p>${isAdmin
-          ? 'Accès Responsable activé — vous voyez les 5 classes, les bilans et les paramètres.'
-          : 'Accès Moniteur activé — votre code PIN ouvre uniquement la <strong>' + esc(classeLabel(state.session.classeScope)) + '</strong>.'}</p>
+      <div class="hero-bg" aria-hidden="true"></div>
+      <div class="hero-overlay" aria-hidden="true"></div>
+      <div class="hero-content">
+        <div>
+          <h2>Bienvenue, ${esc(state.session.moniteur)}</h2>
+          <p>${isAdmin
+            ? 'Responsable • Toutes les classes (1re à 5e)'
+            : esc(classeLabel(state.session.classeScope)) + ' • Dimanche en cours'}</p>
+        </div>
+        <span id="hero-pending-pill" class="pill pill-hero">${state.outbox.length} en attente</span>
       </div>
-      <span class="pill pill-scope">${isAdmin ? '👑 Responsable' : '🔑 ' + esc(classeLabel(state.session.classeScope))}</span>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">Enfants actifs (${isAdmin ? 'Total' : 'Classe'})</div>
+        <div class="kpi-label">Enfants inscrits</div>
         <div class="kpi-value">${enfantsCount}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Présences</div>
+        <div class="kpi-label">Présents (1er &amp; 2e culte)</div>
         <div class="kpi-value">${presencesCount}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">En attente sync</div>
+        <div class="kpi-label">En attente de synchronisation</div>
         <div class="kpi-value">${state.outbox.length}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Version serveur</div>
-        <div class="kpi-value" style="font-size:1.25rem;">${state.serverVersion ? 'v' + esc(state.serverVersion) : 'Local'}</div>
-      </div>
     </div>
 
     <div class="card">
-      <h3>${isAdmin ? 'Les 5 classes accessibles' : 'Votre classe déverrouillée (Option B)'}</h3>
-      <div class="class-grid">${classCards}</div>
-      ${isAdmin ? '' : '<p style="margin:12px 0 0;font-size:0.82rem;color:#64748B;">Les autres classes sont protégées par leurs propres codes PIN. La fusion des doublons reste ouverte à tous les moniteurs (disponible à l’Étape 5).</p>'}
-    </div>
-
-    <div class="card">
-      <h3>État du socle PWA (Étape 2)</h3>
+      <h3>État de la connexion</h3>
       <div class="status-list">
         <div class="status-row">
           <span>Version interface PWA</span>
           <strong>v${esc(PWA_VERSION)}</strong>
         </div>
         <div class="status-row">
+          <span>Version serveur</span>
+          <strong>${state.serverVersion ? 'v' + esc(state.serverVersion) : 'Local'}</strong>
+        </div>
+        <div class="status-row">
           <span>Mode hors ligne (Service Worker)</span>
-          <strong style="color:${state.swActive ? '#059669' : '#D97706'};">${state.swActive ? 'Actif ✓' : 'Initialisation...'}</strong>
+          <strong style="color:${state.swActive ? '#3D5A3E' : '#8A5A1E'};">${state.swActive ? 'Actif' : 'Initialisation...'}</strong>
         </div>
         <div class="status-row">
           <span>Base locale (IndexedDB)</span>
-          <strong style="color:#059669;">Prête ✓</strong>
+          <strong style="color:#3D5A3E;">Prête</strong>
         </div>
         <div class="status-row">
           <span>Dernière synchronisation</span>
@@ -560,6 +562,12 @@ function renderHome() {
         </div>
       </div>
       ${installBlock}
+    </div>
+
+    <div class="card">
+      <h3>${isAdmin ? 'Les 5 classes accessibles' : 'Votre classe déverrouillée (Option B)'}</h3>
+      <div class="class-grid">${classCards}</div>
+      ${isAdmin ? '' : '<p style="margin:12px 0 0;font-size:0.82rem;color:#6E5443;">Les autres classes sont protégées par leurs propres codes PIN. La fusion des doublons reste ouverte à tous les moniteurs (disponible à l’Étape 5).</p>'}
     </div>
   `;
 
@@ -580,8 +588,8 @@ function renderClassesPreview() {
   $('view-container').innerHTML = `
     <div class="card">
       <span class="sprint-badge">Prévu à l’Étape 3</span>
-      <h3 style="margin-top:8px;">👥 Inscription, Présences &amp; Classes générales</h3>
-      <p style="font-size:0.9rem;color:#475569;line-height:1.5;margin:0 0 12px;">
+      <h3 style="margin-top:10px;">Inscription, Présences &amp; Classes générales</h3>
+      <p style="font-size:0.9rem;color:#6E5443;line-height:1.55;margin:0 0 14px;">
         Chaque classe affichera les 3 onglets <strong>1er culte</strong> | <strong>2e culte</strong> | <strong>Générale</strong>
         avec les noms complets des enfants, les badges <strong>1er</strong>, <strong>2e</strong> ou <strong>1er &amp; 2e</strong>,
         ainsi que le bouton <strong>+ Enregistrer &amp; Marquer présent</strong> (avec date de naissance optionnelle).
@@ -605,8 +613,8 @@ function renderPreview(title, step, description) {
   $('view-container').innerHTML = `
     <div class="card">
       <span class="sprint-badge">Prévu à l’${esc(step)}</span>
-      <h3 style="margin-top:8px;">${esc(title)}</h3>
-      <p style="font-size:0.92rem;color:#475569;line-height:1.55;margin:0;">${esc(description)}</p>
+      <h3 style="margin-top:10px;">${esc(title)}</h3>
+      <p style="font-size:0.92rem;color:#6E5443;line-height:1.55;margin:0;">${esc(description)}</p>
     </div>
   `;
 }
@@ -634,6 +642,8 @@ async function init() {
   await loadLocalState();
   await registerSW();
 
+  if ($('login-pwa-ver')) $('login-pwa-ver').textContent = 'v' + PWA_VERSION;
+
   $('login-form').addEventListener('submit', handleLoginSubmit);
   $('toggle-pin-btn').addEventListener('click', () => {
     const inp = $('login-pin');
@@ -645,7 +655,8 @@ async function init() {
   $('btn-logout').addEventListener('click', handleLogout);
   $('btn-sync').addEventListener('click', () => syncFromServer(false));
 
-  [$('sidebar-nav'), $('bottom-nav')].forEach((nav) => {
+  [$('top-nav'), $('bottom-nav')].forEach((nav) => {
+    if (!nav) return;
     nav.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-view]');
       if (btn) setView(btn.dataset.view);

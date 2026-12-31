@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ecodim-cbca-v2.1.0';
+const CACHE_NAME = 'ecodim-cbca-v2.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -7,12 +7,22 @@ const CORE_ASSETS = [
   './manifest.json',
   './icon.svg'
 ];
+const OPTIONAL_ASSETS = [
+  './enfants-bg.jpg'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await cache.addAll(CORE_ASSETS);
+      await Promise.all(
+        OPTIONAL_ASSETS.map((asset) =>
+          fetch(asset)
+            .then((res) => (res && res.ok ? cache.put(asset, res.clone()) : null))
+            .catch(() => null)
+        )
+      );
+    }).then(() => self.skipWaiting())
   );
 });
 
@@ -31,7 +41,6 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Ne pas intercepter Google Apps Script ni les domaines externes
   if (url.origin !== self.location.origin) return;
 
   if (req.mode === 'navigate') {
