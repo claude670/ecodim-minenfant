@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ecodim-cbca-v2.6.0';
+const CACHE_NAME = 'ecodim-cbca-v2.7.0';
 const CORE_ASSETS = [
   './',
   './index.html',

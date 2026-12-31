@@ -1,13 +1,13 @@
 /* ============================================================
  * ECODIM, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 5 (v2.6.0)
- * Inscription, Présences, Alertes, Suivi & Fusion des Doublons
+ * Application PWA — Étape 6 (v2.7.0)
+ * Inscription, Présences, Alertes, Doublons, Bilans & Admin
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.6.0';
+const PWA_VERSION = '2.7.0';
 
 const state = {
   db: null,
@@ -51,7 +51,24 @@ const state = {
   dupManualSearchB: '',
   dupManualA: '',
   dupManualB: '',
-  mergeDraft: null
+  mergeDraft: null,
+  // État des PINs & Administration (Étape 6)
+  pins: null,
+  adminSubTab: 'params',         // 'params' | 'promote' | 'archives' | 'system'
+  adminShowPins: false,
+  promoteSourceClass: '1',
+  promoteTargetClass: '2',
+  promoteSearchQuery: '',
+  promoteSelectedIds: {},
+  archiveStatusFilter: 'Archive',// 'Archive' | 'Supprime' | 'Actif' | 'ALL'
+  archiveClassFilter: 'ALL',
+  archiveSearchQuery: '',
+  // État de l'onglet Bilans (Étape 6)
+  reportPeriod: 'mois',          // 'dimanche' | 'mois' | 'annee'
+  reportDate: getMostRecentSunday(),
+  reportMonth: toLocalYMD(new Date()).slice(0, 7),
+  reportYear: String(new Date().getFullYear()),
+  reportClassFilter: 'ALL'
 };
 
 /* ---------- Utilitaires ---------- */
@@ -445,10 +462,11 @@ function updateNetworkUI() {
 }
 
 async function loadLocalState() {
-  const [sessRec, lastRec, cfgRec, syncRec, verRec, ignRec, enfants, presences, suivis, fusions, outbox] = await Promise.all([
+  const [sessRec, lastRec, cfgRec, pinsRec, syncRec, verRec, ignRec, enfants, presences, suivis, fusions, outbox] = await Promise.all([
     dbGet('meta', 'session'),
     dbGet('meta', 'lastAccount'),
     dbGet('meta', 'config'),
+    dbGet('meta', 'pins'),
     dbGet('meta', 'lastSync'),
     dbGet('meta', 'serverVersion'),
     dbGet('meta', 'ignoredDupPairs'),
@@ -466,6 +484,7 @@ async function loadLocalState() {
       state.config.nomEcodim = state.config.nomEcodim.replace(/\s*minenfant/ig, '').replace(/\s+,/g, ',').trim();
     }
   }
+  state.pins = (pinsRec && pinsRec.value && typeof pinsRec.value === 'object') ? pinsRec.value : null;
   state.lastSync = syncRec ? syncRec.value : null;
   state.serverVersion = verRec ? verRec.value : null;
   state.ignoredDupPairs = (ignRec && ignRec.value && typeof ignRec.value === 'object') ? ignRec.value : {};
@@ -649,7 +668,7 @@ async function syncAll(silent) {
           dbPut('meta', { key: 'config', value: state.config }),
           dbPut('meta', { key: 'lastSync', value: state.lastSync })
         ]);
-        if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
+        if (res.pins) { state.pins = res.pins; await dbPut('meta', { key: 'pins', value: res.pins }); }
         if (Array.isArray(res.journalFusions)) {
           state.fusions = res.journalFusions.map(sanitizeFusion);
           await dbReplaceAll('fusions', state.fusions);
@@ -722,7 +741,7 @@ async function handleLoginSubmit(e) {
         await dbPut('meta', { key: 'session', value: session });
         await dbPut('meta', { key: 'lastAccount', value: session });
         await dbPut('meta', { key: 'config', value: state.config });
-        if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
+        if (res.pins) { state.pins = res.pins; await dbPut('meta', { key: 'pins', value: res.pins }); }
 
         enterApp();
         showToast('Bienvenue, ' + moniteur + ' !');
@@ -758,7 +777,9 @@ async function handleLoginSubmit(e) {
 
 async function handleLogout() {
   state.session = null;
+  state.pins = null;
   await dbDelete('meta', 'session');
+  await dbDelete('meta', 'pins');
   $('login-pin').value = '';
   if (state.lastAccount && state.lastAccount.moniteur) {
     $('login-moniteur').value = state.lastAccount.moniteur;
@@ -1886,8 +1907,10 @@ function enterApp() {
     : String(state.session.classeScope);
   if (!isAdmin) {
     state.alertClassFilter = String(state.session.classeScope);
-  } else if (!state.alertClassFilter) {
-    state.alertClassFilter = 'ALL';
+    state.reportClassFilter = String(state.session.classeScope);
+  } else {
+    if (!state.alertClassFilter) state.alertClassFilter = 'ALL';
+    if (!state.reportClassFilter) state.reportClassFilter = 'ALL';
   }
 
   updateHeaderBranding();
@@ -1940,7 +1963,7 @@ function renderCurrentView() {
     case 'classes': renderClassesView(); break;
     case 'alerts': renderAlertsView(); break;
     case 'duplicates': renderDuplicatesView(); break;
-    case 'reports': renderSimpleView('Bilans & Statistiques', 'Les bilans par culte, par classe et par période seront disponibles prochainement.'); break;
+    case 'reports': renderReportsView(); break;
     case 'admin': renderAdminView(); break;
     default: renderHome();
   }
@@ -2436,10 +2459,1257 @@ function renderSimpleView(title, description) {
   `;
 }
 
+/* ---------- Module Bilans & Exports (Étape 6) ---------- */
+
+const MONTHS_FR = [
+  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'
+];
+
+function formatMonthLabelFR(ym) {
+  const parts = String(ym || '').split('-');
+  if (parts.length !== 2) return ym || '';
+  const mIdx = parseInt(parts[1], 10) - 1;
+  return (MONTHS_FR[mIdx] || parts[1]) + ' ' + parts[0];
+}
+
+function shiftMonthYM(ym, delta) {
+  const parts = String(ym || '').split('-');
+  const y = parseInt(parts[0], 10) || new Date().getFullYear();
+  const m = (parseInt(parts[1], 10) || 1) - 1;
+  const d = new Date(y, m + delta, 1);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+
+function getEffectiveReportClassFilter() {
+  if (!state.session) return 'ALL';
+  if (state.session.role !== 'RESPONSABLE') return String(state.session.classeScope);
+  return state.reportClassFilter || 'ALL';
+}
+
+function getReportPeriodLabel() {
+  if (state.reportPeriod === 'dimanche') {
+    return 'Dimanche ' + formatDateFR(state.reportDate);
+  }
+  if (state.reportPeriod === 'mois') {
+    return formatMonthLabelFR(state.reportMonth);
+  }
+  return 'Année ' + state.reportYear;
+}
+
+function getReportActiveMonthNumber() {
+  if (state.reportPeriod === 'mois') {
+    return parseInt(String(state.reportMonth || '').split('-')[1], 10) || (new Date().getMonth() + 1);
+  }
+  if (state.reportPeriod === 'dimanche') {
+    return parseInt(String(state.reportDate || '').split('-')[1], 10) || (new Date().getMonth() + 1);
+  }
+  return new Date().getMonth() + 1;
+}
+
+function getReportReferenceYear() {
+  if (state.reportPeriod === 'annee') return parseInt(state.reportYear, 10) || new Date().getFullYear();
+  if (state.reportPeriod === 'mois') return parseInt(String(state.reportMonth || '').slice(0, 4), 10) || new Date().getFullYear();
+  return parseInt(String(state.reportDate || '').slice(0, 4), 10) || new Date().getFullYear();
+}
+
+function computeReportData() {
+  const isAdmin = state.session && state.session.role === 'RESPONSABLE';
+  const classFilter = getEffectiveReportClassFilter();
+  const classesList = (classFilter === 'ALL') ? ['1', '2', '3', '4', '5'] : [String(classFilter)];
+
+  const childMap = {};
+  state.enfants.forEach((e) => { childMap[e.ID] = e; });
+
+  const activeEnfants = state.enfants.filter((e) => {
+    if (e.Statut === 'FUSIONNE' || e.Statut === 'Archive' || e.Statut === 'Supprime') return false;
+    return classFilter === 'ALL' ? true : String(e.Classe) === String(classFilter);
+  });
+
+  const validPresencesAllScope = state.presences.filter((p) => {
+    if (String(p.Annule || '').toUpperCase() === 'OUI') return false;
+    if (!p.Date) return false;
+    return classFilter === 'ALL' ? true : String(p.Classe_Reelle) === String(classFilter);
+  });
+
+  const periodPresences = validPresencesAllScope.filter((p) => {
+    if (state.reportPeriod === 'dimanche') return p.Date === state.reportDate;
+    if (state.reportPeriod === 'mois') return p.Date.startsWith(state.reportMonth);
+    return p.Date.startsWith(state.reportYear + '-');
+  });
+
+  // Dates distinctes dans la période
+  const datesSet = new Set(periodPresences.map((p) => p.Date));
+  const datesAsc = Array.from(datesSet).sort();
+  const datesDesc = datesAsc.slice().reverse();
+
+  // Stats par dimanche
+  const bySundayMap = {};
+  datesAsc.forEach((d) => {
+    bySundayMap[d] = {
+      date: d,
+      c1Set: new Set(),
+      c2Set: new Set(),
+      uniqueSet: new Set(),
+      fillesSet: new Set(),
+      garconsSet: new Set()
+    };
+  });
+
+  const globalC1Passages = [];
+  const globalC2Passages = [];
+  const globalUniqueChildren = new Set();
+
+  periodPresences.forEach((p) => {
+    const cid = p.Enfant_ID;
+    const rec = bySundayMap[p.Date];
+    if (!rec) return;
+    if (p.Culte_Reel === '1er culte') {
+      rec.c1Set.add(cid);
+      globalC1Passages.push(p);
+    } else if (p.Culte_Reel === '2e culte') {
+      rec.c2Set.add(cid);
+      globalC2Passages.push(p);
+    }
+    rec.uniqueSet.add(cid);
+    globalUniqueChildren.add(cid);
+    const ch = childMap[cid];
+    if (ch) {
+      if (ch.Sexe === 'F') rec.fillesSet.add(cid);
+      else if (ch.Sexe === 'M') rec.garconsSet.add(cid);
+    }
+  });
+
+  const sundayRowsAsc = datesAsc.map((d) => {
+    const r = bySundayMap[d];
+    const unique = r.uniqueSet.size;
+    const rate = activeEnfants.length > 0 ? Math.round((unique / activeEnfants.length) * 100) : 0;
+    return {
+      date: d,
+      c1: r.c1Set.size,
+      c2: r.c2Set.size,
+      unique,
+      filles: r.fillesSet.size,
+      garcons: r.garconsSet.size,
+      rate
+    };
+  });
+
+  const sundayCount = sundayRowsAsc.length;
+  const sumDailyUnique = sundayRowsAsc.reduce((acc, r) => acc + r.unique, 0);
+  const avgPerSunday = sundayCount > 0 ? Math.round((sumDailyUnique / sundayCount) * 10) / 10 : 0;
+  const avgRate = activeEnfants.length > 0 && sundayCount > 0
+    ? Math.round((avgPerSunday / activeEnfants.length) * 100)
+    : 0;
+
+  // Stats par classe
+  const classRows = classesList.map((c) => {
+    const cEnfants = activeEnfants.filter((e) => String(e.Classe) === c);
+    const gender = countGender(cEnfants);
+    const cPres = periodPresences.filter((p) => String(p.Classe_Reelle) === c);
+    const cDates = new Set(cPres.map((p) => p.Date));
+    const cUniquePeriod = new Set();
+    let c1Total = 0;
+    let c2Total = 0;
+    const perDateUniq = {};
+
+    cPres.forEach((p) => {
+      cUniquePeriod.add(p.Enfant_ID);
+      if (!perDateUniq[p.Date]) perDateUniq[p.Date] = { c1: new Set(), c2: new Set(), u: new Set() };
+      if (p.Culte_Reel === '1er culte') perDateUniq[p.Date].c1.add(p.Enfant_ID);
+      else if (p.Culte_Reel === '2e culte') perDateUniq[p.Date].c2.add(p.Enfant_ID);
+      perDateUniq[p.Date].u.add(p.Enfant_ID);
+    });
+
+    let sumU = 0;
+    Object.keys(perDateUniq).forEach((d) => {
+      c1Total += perDateUniq[d].c1.size;
+      c2Total += perDateUniq[d].c2.size;
+      sumU += perDateUniq[d].u.size;
+    });
+
+    const denomSundays = state.reportPeriod === 'dimanche' ? 1 : (sundayCount || cDates.size || 0);
+    const avgU = denomSundays > 0 ? Math.round((sumU / denomSundays) * 10) / 10 : 0;
+    const rate = cEnfants.length > 0 && denomSundays > 0 ? Math.round((avgU / cEnfants.length) * 100) : 0;
+
+    return {
+      classe: c,
+      inscrits: cEnfants.length,
+      filles: gender.filles,
+      garcons: gender.garcons,
+      c1Total,
+      c2Total,
+      uniquePeriod: cUniquePeriod.size,
+      avgUnique: avgU,
+      rate
+    };
+  });
+
+  // Série tendance pour le graphique d'évolution
+  let trendSeries = sundayRowsAsc;
+  if (state.reportPeriod === 'dimanche') {
+    const allDatesUpTo = Array.from(new Set(
+      validPresencesAllScope.filter((p) => p.Date <= state.reportDate).map((p) => p.Date)
+    )).sort().slice(-8);
+    trendSeries = allDatesUpTo.map((d) => {
+      const u = new Set();
+      const c1 = new Set();
+      const c2 = new Set();
+      validPresencesAllScope.forEach((p) => {
+        if (p.Date !== d) return;
+        u.add(p.Enfant_ID);
+        if (p.Culte_Reel === '1er culte') c1.add(p.Enfant_ID);
+        else if (p.Culte_Reel === '2e culte') c2.add(p.Enfant_ID);
+      });
+      return { date: d, c1: c1.size, c2: c2.size, unique: u.size };
+    });
+  } else if (trendSeries.length > 14) {
+    trendSeries = trendSeries.slice(-14);
+  }
+
+  // Répartition par quartier
+  const quartierCounts = {};
+  activeEnfants.forEach((e) => {
+    const q = (e.Quartier || '').trim() || 'Non renseigné';
+    quartierCounts[q] = (quartierCounts[q] || 0) + 1;
+  });
+  const quartierRows = Object.keys(quartierCounts)
+    .map((q) => ({
+      name: q,
+      count: quartierCounts[q],
+      pct: activeEnfants.length > 0 ? Math.round((quartierCounts[q] / activeEnfants.length) * 100) : 0
+    }))
+    .sort((a, b) => {
+      if (a.name === 'Non renseigné') return 1;
+      if (b.name === 'Non renseigné') return -1;
+      return b.count - a.count || a.name.localeCompare(b.name, 'fr');
+    });
+
+  // Anniversaires du mois
+  const targetMonth = getReportActiveMonthNumber();
+  const refYear = getReportReferenceYear();
+  const birthdays = activeEnfants
+    .filter((e) => {
+      if (!e.Date_Naissance || !/^\d{4}-\d{2}-\d{2}$/.test(e.Date_Naissance)) return false;
+      return parseInt(e.Date_Naissance.slice(5, 7), 10) === targetMonth;
+    })
+    .map((e) => {
+      const birthYear = parseInt(e.Date_Naissance.slice(0, 4), 10);
+      const day = parseInt(e.Date_Naissance.slice(8, 10), 10);
+      return {
+        enfant: e,
+        day,
+        age: birthYear > 1990 ? (refYear - birthYear) : null
+      };
+    })
+    .sort((a, b) => a.day - b.day || fullName(a.enfant).localeCompare(fullName(b.enfant), 'fr'));
+
+  // Années disponibles pour le sélecteur
+  const curY = new Date().getFullYear();
+  const yearsSet = new Set([String(curY - 1), String(curY), String(curY + 1), String(state.reportYear)]);
+  state.presences.forEach((p) => {
+    if (p.Date && /^\d{4}-/.test(p.Date)) yearsSet.add(p.Date.slice(0, 4));
+  });
+  const availableYears = Array.from(yearsSet).sort().reverse();
+
+  return {
+    isAdmin,
+    classFilter,
+    classesList,
+    activeEnfants,
+    gender: countGender(activeEnfants),
+    periodPresences,
+    datesAsc,
+    datesDesc,
+    sundayRowsAsc,
+    sundayRowsDesc: sundayRowsAsc.slice().reverse(),
+    sundayCount,
+    totalC1: sundayRowsAsc.reduce((a, r) => a + r.c1, 0),
+    totalC2: sundayRowsAsc.reduce((a, r) => a + r.c2, 0),
+    uniqueChildrenPeriod: globalUniqueChildren.size,
+    avgPerSunday,
+    avgRate,
+    classRows,
+    trendSeries,
+    quartierRows,
+    birthdays,
+    birthdayMonthName: MONTHS_FR[targetMonth - 1] || '',
+    availableYears,
+    childMap
+  };
+}
+
+function buildCulteComparisonSvg(data) {
+  let items = [];
+  if (data.classFilter === 'ALL' && data.classRows.length > 1) {
+    items = data.classRows.map((r) => ({
+      label: r.classe === '1' ? '1re Cl.' : r.classe + 'e Cl.',
+      v1: r.c1Total,
+      v2: r.c2Total
+    }));
+  } else {
+    const src = data.trendSeries.slice(-6);
+    items = src.map((r) => ({
+      label: formatShortDateFR(r.date),
+      v1: r.c1,
+      v2: r.c2
+    }));
+  }
+
+  if (items.length === 0 || items.every((it) => it.v1 === 0 && it.v2 === 0)) {
+    return '<div class="chart-empty">Aucune présence enregistrée pour cette période.</div>';
+  }
+
+  const maxVal = Math.max(1, ...items.map((it) => Math.max(it.v1, it.v2)));
+  const W = 560;
+  const H = 220;
+  const padL = 34;
+  const padR = 16;
+  const padT = 24;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const groupW = plotW / items.length;
+  const barW = Math.min(24, Math.max(10, groupW * 0.28));
+  const gap = 4;
+
+  const gridLines = [0, 0.5, 1].map((t) => {
+    const y = padT + plotH * (1 - t);
+    const val = Math.round(maxVal * t);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E6DACB" stroke-width="1" stroke-dasharray="${t === 0 ? '' : '3,3'}" />
+      <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#8C7362">${val}</text>
+    `;
+  }).join('');
+
+  const bars = items.map((it, idx) => {
+    const cx = padL + groupW * idx + groupW / 2;
+    const h1 = (it.v1 / maxVal) * plotH;
+    const h2 = (it.v2 / maxVal) * plotH;
+    const x1 = cx - barW - gap / 2;
+    const x2 = cx + gap / 2;
+    const y1 = padT + plotH - h1;
+    const y2 = padT + plotH - h2;
+    return `
+      <g>
+        <rect x="${x1.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h1).toFixed(1)}" rx="4" fill="#4A2E1F" />
+        ${it.v1 > 0 ? `<text x="${(x1 + barW / 2).toFixed(1)}" y="${(y1 - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#3B2316">${it.v1}</text>` : ''}
+        <rect x="${x2.toFixed(1)}" y="${y2.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h2).toFixed(1)}" rx="4" fill="#B88346" />
+        ${it.v2 > 0 ? `<text x="${(x2 + barW / 2).toFixed(1)}" y="${(y2 - 5).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#8A5A1E">${it.v2}</text>` : ''}
+        <text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="11" font-weight="600" fill="#6E5443">${esc(it.label)}</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <div class="svg-chart-wrap">
+      <svg viewBox="0 0 ${W} ${H}" class="report-svg" role="img" aria-label="Comparatif 1er culte et 2e culte">
+        ${gridLines}
+        ${bars}
+      </svg>
+      <div class="chart-legend">
+        <span><i class="legend-dot" style="background:#4A2E1F;"></i>1er culte</span>
+        <span><i class="legend-dot" style="background:#B88346;"></i>2e culte</span>
+      </div>
+    </div>
+  `;
+}
+
+function buildTrendSvg(data) {
+  const series = data.trendSeries || [];
+  if (series.length === 0) {
+    return '<div class="chart-empty">Pas encore d’historique de présence à tracer.</div>';
+  }
+
+  const maxVal = Math.max(1, ...series.map((s) => s.unique));
+  const W = 560;
+  const H = 220;
+  const padL = 34;
+  const padR = 20;
+  const padT = 26;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const gridLines = [0, 0.5, 1].map((t) => {
+    const y = padT + plotH * (1 - t);
+    const val = Math.round(maxVal * t);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E6DACB" stroke-width="1" stroke-dasharray="${t === 0 ? '' : '3,3'}" />
+      <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#8C7362">${val}</text>
+    `;
+  }).join('');
+
+  const pts = series.map((s, idx) => {
+    const x = series.length === 1
+      ? padL + plotW / 2
+      : padL + (plotW * idx) / (series.length - 1);
+    const y = padT + plotH - (s.unique / maxVal) * plotH;
+    return { x, y, val: s.unique, label: formatShortDateFR(s.date) };
+  });
+
+  const linePath = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+  const areaPath = pts.length > 1
+    ? linePath + ` L${pts[pts.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+    : '';
+
+  const showEvery = pts.length > 8 ? 2 : 1;
+  const dotsAndLabels = pts.map((p, idx) => {
+    const showLabel = (idx % showEvery === 0) || (idx === pts.length - 1);
+    return `
+      <g>
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#FCF9F4" stroke="#3D5A3E" stroke-width="2.5" />
+        <text x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#3B2316">${p.val}</text>
+        ${showLabel ? `<text x="${p.x.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" font-weight="600" fill="#6E5443">${esc(p.label)}</text>` : ''}
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <div class="svg-chart-wrap">
+      <svg viewBox="0 0 ${W} ${H}" class="report-svg" role="img" aria-label="Évolution de la fréquentation">
+        ${gridLines}
+        ${areaPath ? `<path d="${areaPath}" fill="rgba(61, 90, 62, 0.14)" />` : ''}
+        ${pts.length > 1 ? `<path d="${linePath}" fill="none" stroke="#3D5A3E" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />` : ''}
+        ${dotsAndLabels}
+      </svg>
+      <div class="chart-legend">
+        <span><i class="legend-dot" style="background:#3D5A3E;"></i>Présents uniques par dimanche</span>
+      </div>
+    </div>
+  `;
+}
+
+function escapeCsvCell(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  if (/[;"\r\n]/.test(s)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function downloadCsvFile(filename, headers, rows) {
+  const lines = [
+    headers.map(escapeCsvCell).join(';'),
+    ...rows.map((r) => r.map(escapeCsvCell).join(';'))
+  ];
+  const content = '\uFEFF' + lines.join('\r\n');
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+function getExportSlug() {
+  const cf = getEffectiveReportClassFilter();
+  const scope = cf === 'ALL' ? 'toutes-classes' : ('classe-' + cf);
+  const per = state.reportPeriod === 'dimanche'
+    ? state.reportDate
+    : (state.reportPeriod === 'mois' ? state.reportMonth : state.reportYear);
+  return scope + '_' + per;
+}
+
+function exportInscritsCsv(data) {
+  const headers = [
+    'ID', 'Nom', 'Postnom', 'Prenom', 'Sexe', 'Classe', 'Culte_Habituel',
+    'Date_Naissance', 'Annee_Naissance', 'Noms_Tuteur', 'Tel_Tuteur',
+    'Tel_Enfant', 'Quartier', 'Adresse', 'Famille', 'Statut'
+  ];
+  const sorted = data.activeEnfants.slice().sort((a, b) =>
+    String(a.Classe).localeCompare(String(b.Classe)) || fullName(a).localeCompare(fullName(b), 'fr')
+  );
+  const rows = sorted.map((e) => [
+    e.ID, e.Nom, e.Postnom, e.Prenom, e.Sexe, classeLabel(e.Classe), e.Culte_Habituel,
+    e.Date_Naissance, e.Annee_Naissance, e.Noms_Tuteur, e.Tel_Tuteur,
+    e.Tel_Enfant, e.Quartier, e.Adresse, e.Famille, e.Statut
+  ]);
+  downloadCsvFile('ecodim-inscrits_' + getExportSlug() + '.csv', headers, rows);
+  showToast('Export CSV des inscrits téléchargé (' + rows.length + ' lignes).');
+}
+
+function exportPresencesCsv(data) {
+  const headers = [
+    'Date', 'Culte_Reel', 'Classe_Reelle', 'Enfant_ID', 'Nom_Complet', 'Sexe', 'Heure', 'Moniteur'
+  ];
+  const sorted = data.periodPresences.slice().sort((a, b) =>
+    a.Date.localeCompare(b.Date) || String(a.Classe_Reelle).localeCompare(String(b.Classe_Reelle)) || a.Culte_Reel.localeCompare(b.Culte_Reel)
+  );
+  const rows = sorted.map((p) => {
+    const ch = data.childMap[p.Enfant_ID];
+    return [
+      p.Date,
+      p.Culte_Reel,
+      classeLabel(p.Classe_Reelle),
+      p.Enfant_ID,
+      ch ? fullName(ch) : p.Enfant_ID,
+      ch ? ch.Sexe : '',
+      p.Heure || '',
+      p.Moniteur || ''
+    ];
+  });
+  downloadCsvFile('ecodim-presences_' + getExportSlug() + '.csv', headers, rows);
+  showToast('Export CSV des présences téléchargé (' + rows.length + ' lignes).');
+}
+
+function exportRecapCsv(data) {
+  const perLabel = getReportPeriodLabel();
+  const headers = [
+    'Periode', 'Classe', 'Inscrits_Actifs', 'Filles', 'Garcons',
+    'Total_1er_Culte', 'Total_2e_Culte', 'Enfants_Uniques_Periode', 'Moyenne_Par_Dimanche', 'Taux_Moyen_Pct'
+  ];
+  const rows = data.classRows.map((r) => [
+    perLabel,
+    classeLabel(r.classe),
+    r.inscrits,
+    r.filles,
+    r.garcons,
+    r.c1Total,
+    r.c2Total,
+    r.uniquePeriod,
+    r.avgUnique,
+    r.rate + '%'
+  ]);
+  if (data.classRows.length > 1) {
+    rows.push([
+      perLabel,
+      'TOTAL ECODIM',
+      data.activeEnfants.length,
+      data.gender.filles,
+      data.gender.garcons,
+      data.totalC1,
+      data.totalC2,
+      data.uniqueChildrenPeriod,
+      data.avgPerSunday,
+      data.avgRate + '%'
+    ]);
+  }
+  downloadCsvFile('ecodim-bilan_' + getExportSlug() + '.csv', headers, rows);
+  showToast('Export CSV du bilan récapitulatif téléchargé.');
+}
+
+function renderReportsView() {
+  const data = computeReportData();
+  const perLabel = getReportPeriodLabel();
+  const scopeLabel = data.classFilter === 'ALL' ? 'Toutes les classes (1re à 5e)' : classeLabel(data.classFilter);
+  const brandTitle = state.config.nomEcodim || 'ECODIM, Paroisse de Limete';
+  const todayLabel = formatDateFR(toLocalYMD(new Date()));
+
+  // Contrôle de période selon mode
+  let periodPickerHtml = '';
+  if (state.reportPeriod === 'dimanche') {
+    periodPickerHtml = `
+      <div class="date-controls">
+        <button id="rep-prev-btn" type="button" class="btn-icon-sq" title="Dimanche précédent">◀</button>
+        <input id="rep-date-input" type="date" class="date-input" value="${esc(state.reportDate)}">
+        <button id="rep-next-btn" type="button" class="btn-icon-sq" title="Dimanche suivant">▶</button>
+      </div>
+    `;
+  } else if (state.reportPeriod === 'mois') {
+    periodPickerHtml = `
+      <div class="date-controls">
+        <button id="rep-prev-btn" type="button" class="btn-icon-sq" title="Mois précédent">◀</button>
+        <input id="rep-month-input" type="month" class="date-input" value="${esc(state.reportMonth)}">
+        <button id="rep-next-btn" type="button" class="btn-icon-sq" title="Mois suivant">▶</button>
+      </div>
+    `;
+  } else {
+    const yearOpts = data.availableYears.map((y) =>
+      `<option value="${esc(y)}" ${y === state.reportYear ? 'selected' : ''}>${esc(y)}</option>`
+    ).join('');
+    periodPickerHtml = `
+      <div class="date-controls">
+        <button id="rep-prev-btn" type="button" class="btn-icon-sq" title="Année précédente">◀</button>
+        <select id="rep-year-select" class="date-input">${yearOpts}</select>
+        <button id="rep-next-btn" type="button" class="btn-icon-sq" title="Année suivante">▶</button>
+      </div>
+    `;
+  }
+
+  const classFilterHtml = data.isAdmin
+    ? `
+      <div class="class-pills report-class-pills">
+        <button type="button" class="class-pill ${data.classFilter === 'ALL' ? 'active' : ''}" data-rep-class="ALL">Toutes</button>
+        ${['1', '2', '3', '4', '5'].map((c) => `
+          <button type="button" class="class-pill ${data.classFilter === c ? 'active' : ''}" data-rep-class="${c}">${c === '1' ? '1re' : c + 'e'}</button>
+        `).join('')}
+      </div>
+    `
+    : `<span class="badge-scope">${esc(classeLabel(data.classFilter))}</span>`;
+
+  // KPIs
+  const totalPassages = data.totalC1 + data.totalC2;
+  const pctC1 = totalPassages > 0 ? Math.round((data.totalC1 / totalPassages) * 100) : 0;
+  const pctC2 = totalPassages > 0 ? (100 - pctC1) : 0;
+  const kpi2Value = state.reportPeriod === 'dimanche'
+    ? String(data.sundayRowsAsc[0] ? data.sundayRowsAsc[0].unique : 0)
+    : String(data.avgPerSunday).replace('.', ',');
+  const kpi2Label = state.reportPeriod === 'dimanche' ? 'Présents uniques' : 'Moyenne / dimanche';
+  const kpi2Sub = state.reportPeriod === 'dimanche'
+    ? (data.sundayCount > 0 ? 'sur ce dimanche' : 'Aucun pointage')
+    : (data.uniqueChildrenPeriod + ' uniques • ' + data.sundayCount + ' dim.');
+
+  // Tableau récapitulatif par classe
+  const colUniqueLabel = state.reportPeriod === 'dimanche' ? 'Uniques' : 'Moy./dim.';
+  const classTableRowsHtml = data.classRows.map((r) => `
+    <tr>
+      <td><strong>${esc(classeLabel(r.classe))}</strong></td>
+      <td>${r.inscrits} <span class="td-sub">(${r.filles}F / ${r.garcons}G)</span></td>
+      <td>${r.c1Total}</td>
+      <td>${r.c2Total}</td>
+      <td><strong>${state.reportPeriod === 'dimanche' ? r.uniquePeriod : String(r.avgUnique).replace('.', ',')}</strong></td>
+      <td><span class="rate-chip">${r.rate}%</span></td>
+    </tr>
+  `).join('');
+
+  const totalRowHtml = data.classRows.length > 1
+    ? `
+      <tr class="table-total-row">
+        <td><strong>Total ECODIM</strong></td>
+        <td><strong>${data.activeEnfants.length}</strong> <span class="td-sub">(${data.gender.filles}F / ${data.gender.garcons}G)</span></td>
+        <td><strong>${data.totalC1}</strong></td>
+        <td><strong>${data.totalC2}</strong></td>
+        <td><strong>${state.reportPeriod === 'dimanche' ? data.uniqueChildrenPeriod : String(data.avgPerSunday).replace('.', ',')}</strong></td>
+        <td><strong>${data.avgRate}%</strong></td>
+      </tr>
+    `
+    : '';
+
+  // Détail par dimanche
+  const sundayTableHtml = data.sundayRowsDesc.length === 0
+    ? '<div class="empty-state">Aucun pointage enregistré pour cette période.</div>'
+    : `
+      <div class="table-scroll">
+        <table class="report-table">
+          <thead>
+            <tr>
+              <th>Dimanche</th>
+              <th>1er culte</th>
+              <th>2e culte</th>
+              <th>Uniques</th>
+              <th>F / G</th>
+              <th>Taux</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${data.sundayRowsDesc.map((r) => `
+              <tr>
+                <td><strong>${esc(formatDateFR(r.date))}</strong></td>
+                <td>${r.c1}</td>
+                <td>${r.c2}</td>
+                <td><strong>${r.unique}</strong></td>
+                <td>${r.filles}F / ${r.garcons}G</td>
+                <td><span class="rate-chip">${r.rate}%</span></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+  // Répartition Filles / Garçons
+  const totalGender = data.gender.filles + data.gender.garcons;
+  const pctF = totalGender > 0 ? Math.round((data.gender.filles / totalGender) * 100) : 0;
+  const pctG = totalGender > 0 ? (100 - pctF) : 0;
+
+  // Répartition par quartier (Top 8 + Autres)
+  let topQuartiers = data.quartierRows.slice(0, 8);
+  if (data.quartierRows.length > 8) {
+    const restCount = data.quartierRows.slice(8).reduce((acc, q) => acc + q.count, 0);
+    const restPct = data.activeEnfants.length > 0 ? Math.round((restCount / data.activeEnfants.length) * 100) : 0;
+    topQuartiers.push({ name: 'Autres quartiers', count: restCount, pct: restPct });
+  }
+  const maxQ = Math.max(1, ...topQuartiers.map((q) => q.count));
+  const quartiersHtml = topQuartiers.length === 0
+    ? '<div class="empty-state">Aucun enfant inscrit dans ce périmètre.</div>'
+    : `<div class="hbar-list">
+        ${topQuartiers.map((q) => `
+          <div class="hbar-row">
+            <div class="hbar-head">
+              <span class="hbar-name">${esc(q.name)}</span>
+              <span class="hbar-val"><strong>${q.count}</strong> (${q.pct}%)</span>
+            </div>
+            <div class="hbar-track">
+              <div class="hbar-fill" style="width:${Math.max(4, Math.round((q.count / maxQ) * 100))}%;"></div>
+            </div>
+          </div>
+        `).join('')}
+      </div>`;
+
+  // Anniversaires du mois
+  const birthdaysHtml = data.birthdays.length === 0
+    ? `<div class="empty-state">Aucun anniversaire renseigné pour le mois de ${esc(data.birthdayMonthName)}.</div>`
+    : `<div class="birthday-list">
+        ${data.birthdays.map((b) => {
+          const e = b.enfant;
+          const dayStr = String(b.day).padStart(2, '0');
+          const ageTxt = b.age && b.age > 0 && b.age < 30 ? (b.age + ' ans') : '';
+          return `
+            <div class="birthday-row">
+              <div class="birthday-date-pill">${esc(dayStr)} ${esc(data.birthdayMonthName.slice(0, 4))}.</div>
+              <div class="birthday-info">
+                <div class="birthday-name">${esc(fullName(e))}</div>
+                <div class="birthday-meta">${esc(classeLabel(e.Classe))}${ageTxt ? ' • ' + esc(ageTxt) : ''}${e.Quartier ? ' • ' + esc(e.Quartier) : ''}</div>
+              </div>
+              <button type="button" class="btn btn-outline btn-xs no-print" data-rep-edit-child="${esc(e.ID)}">Fiche</button>
+            </div>
+          `;
+        }).join('')}
+      </div>`;
+
+  $('view-container').innerHTML = `
+    <!-- En-tête réservé à l'impression / PDF -->
+    <div class="print-report-header">
+      <div class="print-header-brand">
+        <strong>${esc(brandTitle)}</strong>
+        <span>ECC 3ᵉ CBCA — École de Dimanche</span>
+      </div>
+      <div class="print-header-meta">
+        <div><strong>Bilan de fréquentation :</strong> ${esc(perLabel)}</div>
+        <div><strong>Périmètre :</strong> ${esc(scopeLabel)}</div>
+        <div>Édité le ${esc(todayLabel)} par ${esc(state.session.moniteur)}</div>
+      </div>
+    </div>
+
+    <div class="card report-toolbar-card no-print">
+      <div class="report-header-row">
+        <div>
+          <h3 style="margin:0;">Bilans &amp; Statistiques</h3>
+          <p class="card-subtitle" style="margin:4px 0 0;">${esc(perLabel)} • ${esc(scopeLabel)}</p>
+        </div>
+        <div class="report-actions-row">
+          <button id="rep-print-btn" type="button" class="btn btn-accent btn-sm">Imprimer / PDF</button>
+        </div>
+      </div>
+
+      <div class="report-filters-bar">
+        <div class="sub-tabs report-period-tabs" role="tablist">
+          <button type="button" class="sub-tab ${state.reportPeriod === 'dimanche' ? 'active' : ''}" data-rep-period="dimanche">Ce dimanche</button>
+          <button type="button" class="sub-tab ${state.reportPeriod === 'mois' ? 'active' : ''}" data-rep-period="mois">Ce mois</button>
+          <button type="button" class="sub-tab ${state.reportPeriod === 'annee' ? 'active' : ''}" data-rep-period="annee">Cette année</button>
+        </div>
+        ${periodPickerHtml}
+      </div>
+
+      <div class="report-secondary-bar">
+        ${classFilterHtml}
+        <div class="export-btn-group">
+          <button id="rep-csv-inscrits" type="button" class="btn btn-outline btn-xs">CSV Inscrits</button>
+          <button id="rep-csv-presences" type="button" class="btn btn-outline btn-xs">CSV Présences</button>
+          <button id="rep-csv-recap" type="button" class="btn btn-outline btn-xs">CSV Bilan</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-grid report-kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Enfants inscrits</div>
+        <div class="kpi-value">${data.activeEnfants.length}</div>
+        <div class="kpi-sub">${data.gender.filles} filles • ${data.gender.garcons} garçons</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(kpi2Label)}</div>
+        <div class="kpi-value">${esc(kpi2Value)}</div>
+        <div class="kpi-sub">${esc(kpi2Sub)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">1er / 2e culte</div>
+        <div class="kpi-value">${data.totalC1} / ${data.totalC2}</div>
+        <div class="kpi-sub">${totalPassages > 0 ? pctC1 + '% (1er) • ' + pctC2 + '% (2e)' : 'Aucun passage'}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Taux moyen</div>
+        <div class="kpi-value">${data.avgRate}%</div>
+        <div class="kpi-sub">${totalPassages} passage(s) pointé(s)</div>
+      </div>
+    </div>
+
+    <div class="card report-section">
+      <h3>Récapitulatif par classe</h3>
+      <div class="table-scroll">
+        <table class="report-table">
+          <thead>
+            <tr>
+              <th>Classe</th>
+              <th>Inscrits (F / G)</th>
+              <th>1er culte</th>
+              <th>2e culte</th>
+              <th>${esc(colUniqueLabel)}</th>
+              <th>Taux</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${classTableRowsHtml}
+            ${totalRowHtml}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="report-charts-grid">
+      <div class="card report-section">
+        <h3>Comparatif 1er culte / 2e culte</h3>
+        <p class="card-subtitle">${data.classFilter === 'ALL' ? 'Passages cumulés par classe sur la période.' : 'Passages par dimanche pour ' + esc(classeLabel(data.classFilter)) + '.'}</p>
+        ${buildCulteComparisonSvg(data)}
+      </div>
+      <div class="card report-section">
+        <h3>Évolution de la fréquentation</h3>
+        <p class="card-subtitle">${state.reportPeriod === 'dimanche' ? 'Tendance sur les 8 derniers dimanches pointés.' : 'Présents uniques par dimanche sur la période.'}</p>
+        ${buildTrendSvg(data)}
+      </div>
+    </div>
+
+    <div class="card report-section">
+      <h3>Détail par dimanche</h3>
+      ${sundayTableHtml}
+    </div>
+
+    <div class="report-two-col">
+      <div class="card report-section">
+        <h3>Répartition Filles / Garçons &amp; Quartiers</h3>
+        <div class="gender-bar-box">
+          <div class="gender-bar-head">
+            <span>Filles : <strong>${data.gender.filles}</strong> (${pctF}%)</span>
+            <span>Garçons : <strong>${data.gender.garcons}</strong> (${pctG}%)</span>
+          </div>
+          <div class="gender-bar-track">
+            <div class="gender-bar-f" style="width:${pctF}%;"></div>
+            <div class="gender-bar-g" style="width:${pctG}%;"></div>
+          </div>
+        </div>
+        <h4 class="report-subhead">Quartiers des enfants actifs</h4>
+        ${quartiersHtml}
+      </div>
+
+      <div class="card report-section">
+        <h3>Anniversaires — ${esc(data.birthdayMonthName)}</h3>
+        <p class="card-subtitle">${data.birthdays.length} enfant(s) avec date de naissance enregistrée ce mois-ci.</p>
+        ${birthdaysHtml}
+      </div>
+    </div>
+  `;
+
+  bindReportsEvents(data);
+}
+
+function bindReportsEvents(data) {
+  document.querySelectorAll('[data-rep-period]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.reportPeriod = btn.dataset.repPeriod;
+      renderReportsView();
+    });
+  });
+
+  document.querySelectorAll('[data-rep-class]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.reportClassFilter = btn.dataset.repClass;
+      renderReportsView();
+    });
+  });
+
+  const prevBtn = $('rep-prev-btn');
+  const nextBtn = $('rep-next-btn');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      if (state.reportPeriod === 'dimanche') state.reportDate = shiftDays(state.reportDate, -7);
+      else if (state.reportPeriod === 'mois') state.reportMonth = shiftMonthYM(state.reportMonth, -1);
+      else state.reportYear = String((parseInt(state.reportYear, 10) || new Date().getFullYear()) - 1);
+      renderReportsView();
+    });
+  }
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      if (state.reportPeriod === 'dimanche') state.reportDate = shiftDays(state.reportDate, 7);
+      else if (state.reportPeriod === 'mois') state.reportMonth = shiftMonthYM(state.reportMonth, 1);
+      else state.reportYear = String((parseInt(state.reportYear, 10) || new Date().getFullYear()) + 1);
+      renderReportsView();
+    });
+  }
+
+  const dateInp = $('rep-date-input');
+  if (dateInp) {
+    dateInp.addEventListener('change', () => {
+      if (dateInp.value) {
+        state.reportDate = dateInp.value;
+        renderReportsView();
+      }
+    });
+  }
+  const monthInp = $('rep-month-input');
+  if (monthInp) {
+    monthInp.addEventListener('change', () => {
+      if (monthInp.value) {
+        state.reportMonth = monthInp.value;
+        renderReportsView();
+      }
+    });
+  }
+  const yearSel = $('rep-year-select');
+  if (yearSel) {
+    yearSel.addEventListener('change', () => {
+      if (yearSel.value) {
+        state.reportYear = yearSel.value;
+        renderReportsView();
+      }
+    });
+  }
+
+  const printBtn = $('rep-print-btn');
+  if (printBtn) printBtn.addEventListener('click', () => window.print());
+
+  const csvIns = $('rep-csv-inscrits');
+  if (csvIns) csvIns.addEventListener('click', () => exportInscritsCsv(data));
+  const csvPre = $('rep-csv-presences');
+  if (csvPre) csvPre.addEventListener('click', () => exportPresencesCsv(data));
+  const csvRec = $('rep-csv-recap');
+  if (csvRec) csvRec.addEventListener('click', () => exportRecapCsv(data));
+
+  document.querySelectorAll('[data-rep-edit-child]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openChildModal({ childId: btn.dataset.repEditChild });
+    });
+  });
+}
+
+/* ---------- Module Administration complète (Étape 6) ---------- */
+
+const ADMIN_PIN_META = [
+  { key: 'PIN_RESPONSABLE', label: 'Responsable (Accès complet)' },
+  { key: 'PIN_CLASSE_1', label: 'Moniteurs — 1re Classe' },
+  { key: 'PIN_CLASSE_2', label: 'Moniteurs — 2e Classe' },
+  { key: 'PIN_CLASSE_3', label: 'Moniteurs — 3e Classe' },
+  { key: 'PIN_CLASSE_4', label: 'Moniteurs — 4e Classe' },
+  { key: 'PIN_CLASSE_5', label: 'Moniteurs — 5e Classe' }
+];
+
 function renderAdminView() {
   if (!state.session || state.session.role !== 'RESPONSABLE') {
     return renderHome();
   }
+
+  let bodyHtml = '';
+  if (state.adminSubTab === 'params') bodyHtml = buildAdminParamsHtml();
+  else if (state.adminSubTab === 'promote') bodyHtml = buildAdminPromoteHtml();
+  else if (state.adminSubTab === 'archives') bodyHtml = buildAdminArchivesHtml();
+  else bodyHtml = buildAdminSystemHtml();
+
+  $('view-container').innerHTML = `
+    <div class="card">
+      <div class="admin-head-row">
+        <div>
+          <h3 style="margin:0;">Administration</h3>
+          <p class="card-subtitle" style="margin:4px 0 0;">Réservé au Responsable — paramètres, codes PIN, passage de classe et archives.</p>
+        </div>
+      </div>
+      <div class="sub-tabs admin-sub-tabs" role="tablist">
+        <button type="button" class="sub-tab ${state.adminSubTab === 'params' ? 'active' : ''}" data-admin-tab="params">Paramètres &amp; PINs</button>
+        <button type="button" class="sub-tab ${state.adminSubTab === 'promote' ? 'active' : ''}" data-admin-tab="promote">Passage de classe</button>
+        <button type="button" class="sub-tab ${state.adminSubTab === 'archives' ? 'active' : ''}" data-admin-tab="archives">Archives &amp; Fiches</button>
+        <button type="button" class="sub-tab ${state.adminSubTab === 'system' ? 'active' : ''}" data-admin-tab="system">Système</button>
+      </div>
+    </div>
+
+    ${bodyHtml}
+  `;
+
+  bindAdminEvents();
+}
+
+function buildAdminParamsHtml() {
+  const th = getAlertThresholds();
+  const nomEcodim = state.config.nomEcodim || 'ECODIM, Paroisse de Limete';
+  const pins = state.pins || {};
+  const hasPins = Object.keys(pins).length > 0;
+  const inputType = state.adminShowPins ? 'text' : 'password';
+
+  const offlineNotice = !navigator.onLine
+    ? '<div class="alert-box alert-warn" style="margin-bottom:14px;">Vous êtes hors ligne. Une connexion internet est requise pour enregistrer les paramètres sur le serveur.</div>'
+    : '';
+
+  const loadPinsNotice = !hasPins
+    ? `<div class="alert-box alert-warn" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+         <span>Les codes PIN actuels ne sont pas encore chargés localement.</span>
+         <button id="admin-load-pins-btn" type="button" class="btn btn-outline btn-xs">Charger depuis le serveur</button>
+       </div>`
+    : '';
+
+  const pinInputsHtml = ADMIN_PIN_META.map((pm) => {
+    const val = pins[pm.key] !== undefined ? String(pins[pm.key]) : '';
+    return `
+      <div class="form-group">
+        <label for="cfg-${pm.key}">${esc(pm.label)}</label>
+        <input id="cfg-${pm.key}" name="${pm.key}" type="${inputType}" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" value="${esc(val)}" placeholder="4 à 8 chiffres" ${hasPins ? 'required' : ''}>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="card">
+      ${offlineNotice}
+      ${loadPinsNotice}
+      <form id="admin-config-form" autocomplete="off">
+        <h4 class="admin-section-title">Identité &amp; Seuils d’alerte</h4>
+        <div class="form-group">
+          <label for="cfg-NOM_ECODIM">Nom de l’ECODIM (en-tête &amp; messages)</label>
+          <input id="cfg-NOM_ECODIM" type="text" value="${esc(nomEcodim)}" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cfg-SEUIL_ALERTE_ORANGE">Seuil Alerte Orange (dimanches d’absence)</label>
+            <input id="cfg-SEUIL_ALERTE_ORANGE" type="number" min="1" max="10" value="${th.orange}" required>
+          </div>
+          <div class="form-group">
+            <label for="cfg-SEUIL_ALERTE_ROUGE">Seuil Alerte Rouge (dimanches d’absence)</label>
+            <input id="cfg-SEUIL_ALERTE_ROUGE" type="number" min="2" max="15" value="${th.rouge}" required>
+          </div>
+        </div>
+
+        <hr class="admin-divider">
+
+        <div class="admin-pin-header">
+          <div>
+            <h4 class="admin-section-title" style="margin:0;">Codes PIN d’accès</h4>
+            <p class="card-subtitle" style="margin:3px 0 0;">4 à 8 chiffres par accès. Chaque classe et le Responsable doivent avoir un PIN distinct.</p>
+          </div>
+          <button id="admin-toggle-pins-btn" type="button" class="btn btn-outline btn-xs">${state.adminShowPins ? 'Masquer les PINs' : 'Afficher les PINs'}</button>
+        </div>
+
+        <div class="admin-pins-grid">
+          ${pinInputsHtml}
+        </div>
+
+        <div id="admin-config-msg" class="alert-box hidden"></div>
+
+        <div class="admin-form-footer">
+          <button id="admin-save-config-btn" type="submit" class="btn btn-accent">Enregistrer les paramètres</button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function buildAdminPromoteHtml() {
+  const srcClass = String(state.promoteSourceClass || '1');
+  const tgtClass = String(state.promoteTargetClass || (srcClass === '5' ? '5' : String(Number(srcClass) + 1)));
+  const q = normalizeText(state.promoteSearchQuery || '');
+
+  const classEnfants = getActiveEnfants(srcClass)
+    .filter((e) => !q || matchesSearch(e, q))
+    .sort((a, b) => fullName(a).localeCompare(fullName(b), 'fr'));
+
+  const selectedCount = classEnfants.filter((e) => state.promoteSelectedIds[e.ID]).length;
+
+  // Comptage global pour montée fin d'année (1->2, 2->3, 3->4, 4->5)
+  const c1 = getActiveEnfants('1').length;
+  const c2 = getActiveEnfants('2').length;
+  const c3 = getActiveEnfants('3').length;
+  const c4 = getActiveEnfants('4').length;
+  const c5 = getActiveEnfants('5').length;
+  const totalAutoPromote = c1 + c2 + c3 + c4;
+
+  const fifthClassNotice = srcClass === '5'
+    ? `<div class="alert-box alert-warn" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+         <span>La 5e classe est la dernière classe de l’ECODIM. Pour les grands qui quittent l’ECODIM, utilisez l’archivage afin de conserver leur historique.</span>
+         <button id="admin-goto-archive-c5" type="button" class="btn btn-outline btn-xs">Archiver des élèves de 5e</button>
+       </div>`
+    : '';
+
+  const listHtml = classEnfants.length === 0
+    ? '<div class="empty-state">Aucun enfant actif trouvé dans cette classe.</div>'
+    : `<div class="promote-list">
+        ${classEnfants.map((e) => {
+          const checked = Boolean(state.promoteSelectedIds[e.ID]);
+          const ageInfo = e.Annee_Naissance ? ('Né(e) en ' + e.Annee_Naissance) : '';
+          return `
+            <label class="promote-item ${checked ? 'is-checked' : ''}">
+              <input type="checkbox" class="promote-cb" data-promote-id="${esc(e.ID)}" ${checked ? 'checked' : ''}>
+              <div class="promote-item-body">
+                <div class="promote-item-name">${esc(fullName(e))}</div>
+                <div class="promote-item-meta">${esc(e.Sexe === 'F' ? 'Fille' : 'Garçon')}${ageInfo ? ' • ' + esc(ageInfo) : ''} • ${esc(e.Culte_Habituel || '1er culte')}</div>
+              </div>
+              <span class="promote-arrow-tag">${esc(classeLabel(srcClass))} → ${esc(classeLabel(tgtClass))}</span>
+            </label>
+          `;
+        }).join('')}
+      </div>`;
+
+  return `
+    <div class="card">
+      <div class="promote-bulk-banner">
+        <div>
+          <h4 class="admin-section-title" style="margin:0;">Passage groupé de fin d’année</h4>
+          <p class="card-subtitle" style="margin:4px 0 0;">
+            Fait monter automatiquement tous les enfants actifs d’une classe :
+            1re→2e (<strong>${c1}</strong>), 2e→3e (<strong>${c2}</strong>), 3e→4e (<strong>${c3}</strong>), 4e→5e (<strong>${c4}</strong>).
+            Les <strong>${c5}</strong> enfant(s) de 5e classe ne sont pas modifiés.
+          </p>
+        </div>
+        <button id="admin-auto-promote-btn" type="button" class="btn btn-accent btn-sm" ${totalAutoPromote === 0 ? 'disabled' : ''}>
+          Faire monter ${totalAutoPromote} enfant(s) (+1 classe)
+        </button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4 class="admin-section-title">Transfert individuel ou par classe</h4>
+      <p class="card-subtitle">Sélectionnez une classe source, cochez les enfants concernés et choisissez la classe de destination. Tout l’historique de présences est conservé.</p>
+      ${fifthClassNotice}
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="promote-source-sel">Classe actuelle</label>
+          <select id="promote-source-sel">
+            ${['1', '2', '3', '4', '5'].map((c) => `<option value="${c}" ${c === srcClass ? 'selected' : ''}>${esc(classeLabel(c))} (${getActiveEnfants(c).length})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="promote-target-sel">Nouvelle classe</label>
+          <select id="promote-target-sel">
+            ${['1', '2', '3', '4', '5'].map((c) => `<option value="${c}" ${c === tgtClass ? 'selected' : ''}>${esc(classeLabel(c))}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="promote-controls-bar">
+        <input id="promote-search" type="search" class="search-input" placeholder="Filtrer par nom..." value="${esc(state.promoteSearchQuery || '')}">
+        <div class="promote-select-btns">
+          <button id="promote-select-all" type="button" class="btn btn-outline btn-xs">Tout cocher</button>
+          <button id="promote-select-none" type="button" class="btn btn-outline btn-xs">Tout décocher</button>
+        </div>
+      </div>
+
+      ${listHtml}
+
+      <div id="admin-promote-msg" class="alert-box hidden"></div>
+
+      <div class="admin-form-footer" style="margin-top:14px;">
+        <button id="promote-apply-btn" type="button" class="btn btn-accent" ${selectedCount === 0 || srcClass === tgtClass ? 'disabled' : ''}>
+          Transférer ${selectedCount} enfant(s) vers ${esc(classeLabel(tgtClass))}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function buildAdminArchivesHtml() {
+  const actifsCount = state.enfants.filter((e) => e.Statut === 'Actif' || (!e.Statut && e.Statut !== 'FUSIONNE')).length;
+  const archivesCount = state.enfants.filter((e) => e.Statut === 'Archive').length;
+  const supprimesCount = state.enfants.filter((e) => e.Statut === 'Supprime').length;
+  const fusionnesCount = state.enfants.filter((e) => e.Statut === 'FUSIONNE').length;
+
+  const stFilter = state.archiveStatusFilter || 'Archive';
+  const clFilter = state.archiveClassFilter || 'ALL';
+  const q = normalizeText(state.archiveSearchQuery || '');
+
+  const filtered = state.enfants
+    .filter((e) => {
+      if (e.Statut === 'FUSIONNE') return false;
+      if (stFilter !== 'ALL' && e.Statut !== stFilter) return false;
+      if (clFilter !== 'ALL' && String(e.Classe) !== String(clFilter)) return false;
+      if (q && !matchesSearch(e, q)) return false;
+      return true;
+    })
+    .sort((a, b) => fullName(a).localeCompare(fullName(b), 'fr'));
+
+  const listHtml = filtered.length === 0
+    ? '<div class="empty-state">Aucune fiche trouvée pour ces filtres.</div>'
+    : `<div class="archive-list">
+        ${filtered.slice(0, 120).map((e) => {
+          const presCount = countChildPresences(e.ID);
+          let badgeClass = 'status-badge-actif';
+          let badgeLabel = 'Actif';
+          if (e.Statut === 'Archive') { badgeClass = 'status-badge-archive'; badgeLabel = 'Archivé'; }
+          else if (e.Statut === 'Supprime') { badgeClass = 'status-badge-supprime'; badgeLabel = 'Supprimé'; }
+
+          let actionsHtml = '';
+          if (e.Statut === 'Actif') {
+            actionsHtml = `
+              <button type="button" class="btn btn-outline btn-xs" data-archive-action="Archive" data-child-id="${esc(e.ID)}">Archiver</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" data-archive-action="Supprime" data-child-id="${esc(e.ID)}">Supprimer</button>
+            `;
+          } else if (e.Statut === 'Archive') {
+            actionsHtml = `
+              <button type="button" class="btn btn-accent btn-xs" data-archive-action="Actif" data-child-id="${esc(e.ID)}">Restaurer</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" data-archive-action="Supprime" data-child-id="${esc(e.ID)}">Supprimer</button>
+            `;
+          } else {
+            actionsHtml = `
+              <button type="button" class="btn btn-accent btn-xs" data-archive-action="Actif" data-child-id="${esc(e.ID)}">Restaurer</button>
+              <button type="button" class="btn btn-outline btn-xs" data-archive-action="Archive" data-child-id="${esc(e.ID)}">Archiver</button>
+            `;
+          }
+
+          return `
+            <div class="archive-row">
+              <div class="archive-row-main">
+                <div class="archive-row-title">
+                  <strong>${esc(fullName(e))}</strong>
+                  <span class="archive-status-badge ${badgeClass}">${badgeLabel}</span>
+                </div>
+                <div class="archive-row-meta">
+                  ${esc(classeLabel(e.Classe))} • ${presCount} présence(s)${e.Noms_Tuteur ? ' • Tuteur : ' + esc(e.Noms_Tuteur) : ''}${e.Tel_Tuteur ? ' (' + esc(e.Tel_Tuteur) + ')' : ''}
+                </div>
+              </div>
+              <div class="archive-row-actions">
+                ${actionsHtml}
+              </div>
+            </div>
+          `;
+        }).join('')}
+        ${filtered.length > 120 ? `<div class="card-subtitle" style="text-align:center;margin-top:8px;">Affichage limité aux 120 premières fiches (${filtered.length} résultats). Utilisez la recherche pour affiner.</div>` : ''}
+      </div>`;
+
+  return `
+    <div class="kpi-grid report-kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Fiches actives</div>
+        <div class="kpi-value">${actifsCount}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Archivées</div>
+        <div class="kpi-value">${archivesCount}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Supprimées</div>
+        <div class="kpi-value">${supprimesCount}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Fusionnées</div>
+        <div class="kpi-value">${fusionnesCount}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4 class="admin-section-title">Gestion des archives et fiches inactives</h4>
+      <p class="card-subtitle">L’archivage et la suppression sont réversibles : aucune donnée n’est effacée définitivement de Google Sheets.</p>
+
+      <div class="archive-filters-bar">
+        <div class="filter-chips">
+          <button type="button" class="filter-chip ${stFilter === 'Archive' ? 'active' : ''}" data-arch-status="Archive">Archivés (${archivesCount})</button>
+          <button type="button" class="filter-chip ${stFilter === 'Supprime' ? 'active' : ''}" data-arch-status="Supprime">Supprimés (${supprimesCount})</button>
+          <button type="button" class="filter-chip ${stFilter === 'Actif' ? 'active' : ''}" data-arch-status="Actif">Actifs (${actifsCount})</button>
+          <button type="button" class="filter-chip ${stFilter === 'ALL' ? 'active' : ''}" data-arch-status="ALL">Tous</button>
+        </div>
+
+        <div class="archive-search-row">
+          <select id="arch-class-sel" class="date-input">
+            <option value="ALL" ${clFilter === 'ALL' ? 'selected' : ''}>Toutes classes</option>
+            ${['1', '2', '3', '4', '5'].map((c) => `<option value="${c}" ${clFilter === c ? 'selected' : ''}>${esc(classeLabel(c))}</option>`).join('')}
+          </select>
+          <input id="arch-search-input" type="search" class="search-input" placeholder="Rechercher un enfant..." value="${esc(state.archiveSearchQuery || '')}">
+        </div>
+      </div>
+
+      ${listHtml}
+    </div>
+  `;
+}
+
+function buildAdminSystemHtml() {
   const erroredOps = state.outbox.filter((op) => op.lastError);
   const outboxWarningHtml = erroredOps.length > 0
     ? `<div class="alert-box alert-warn" style="margin-top:14px;">
@@ -2448,16 +3718,12 @@ function renderAdminView() {
        </div>`
     : '';
 
-  $('view-container').innerHTML = `
-    <div class="card card-centered">
-      <h3>Administration</h3>
-      <p class="card-subtitle" style="margin-bottom:0;">
-        Les seuils d’alerte actifs sont actuellement configurés à <strong>${getAlertThresholds().orange}</strong> dimanches (Orange) et <strong>${getAlertThresholds().rouge}</strong> dimanches (Rouge). La gestion des codes PIN, des seuils et du passage de classe sera intégrée prochainement.
-      </p>
-    </div>
+  const activeCount = getAllActiveEnfants().length;
+  const activePresCount = state.presences.filter((p) => String(p.Annule || '').toUpperCase() !== 'OUI').length;
 
+  return `
     <div class="card">
-      <h3>État du système</h3>
+      <h4 class="admin-section-title">État du système</h4>
       <div class="status-list">
         <div class="status-row">
           <span>Version application</span>
@@ -2470,6 +3736,10 @@ function renderAdminView() {
         <div class="status-row">
           <span>Mode hors ligne</span>
           <strong style="color:${state.swActive ? '#3D5A3E' : '#8A5A1E'};">${state.swActive ? 'Actif' : 'Initialisation...'}</strong>
+        </div>
+        <div class="status-row">
+          <span>Base locale</span>
+          <strong>${activeCount} enfants actifs • ${activePresCount} présences • ${state.suivis.length} suivis</strong>
         </div>
         <div class="status-row">
           <span>Saisies en attente</span>
@@ -2488,7 +3758,361 @@ function renderAdminView() {
       <div id="admin-ping-result" class="alert-box hidden"></div>
     </div>
   `;
+}
 
+async function handleAdminConfigSubmit(e) {
+  e.preventDefault();
+  const msgEl = $('admin-config-msg');
+  const setMsg = (txt, isErr) => {
+    if (!msgEl) return;
+    msgEl.textContent = txt;
+    msgEl.className = 'alert-box ' + (isErr ? 'alert-error' : 'alert-ok');
+  };
+
+  if (!navigator.onLine) {
+    return setMsg('Connexion internet requise pour enregistrer les paramètres.', true);
+  }
+
+  const nomEcodim = ($('cfg-NOM_ECODIM').value || '').trim();
+  const orange = parseInt($('cfg-SEUIL_ALERTE_ORANGE').value, 10);
+  const rouge = parseInt($('cfg-SEUIL_ALERTE_ROUGE').value, 10);
+
+  if (!nomEcodim) return setMsg('Le nom de l’ECODIM est obligatoire.', true);
+  if (!orange || orange < 1 || orange > 10) return setMsg('Le seuil Orange doit être compris entre 1 et 10.', true);
+  if (!rouge || rouge <= orange || rouge > 15) return setMsg('Le seuil Rouge doit être strictement supérieur au seuil Orange (max 15).', true);
+
+  const updates = {
+    NOM_ECODIM: nomEcodim,
+    SEUIL_ALERTE_ORANGE: String(orange),
+    SEUIL_ALERTE_ROUGE: String(rouge)
+  };
+
+  const seenPins = {};
+  for (const pm of ADMIN_PIN_META) {
+    const inp = $('cfg-' + pm.key);
+    const val = inp ? inp.value.trim() : '';
+    if (val !== '' || (state.pins && state.pins[pm.key])) {
+      if (!/^\d{4,8}$/.test(val)) {
+        return setMsg('Le code ' + pm.label + ' doit contenir entre 4 et 8 chiffres.', true);
+      }
+      if (seenPins[val]) {
+        return setMsg('Deux accès ne peuvent pas partager le même code PIN (' + val + ').', true);
+      }
+      seenPins[val] = pm.key;
+      updates[pm.key] = val;
+    }
+  }
+
+  const saveBtn = $('admin-save-config-btn');
+  saveBtn.disabled = true;
+  saveBtn.textContent = 'Enregistrement...';
+
+  try {
+    const res = await apiPost({
+      action: 'updateConfig',
+      pin: state.session.pin,
+      moniteur: state.session.moniteur,
+      updates
+    });
+    if (!res || !res.ok) {
+      setMsg((res && res.message) ? res.message : 'Erreur lors de la mise à jour.', true);
+      return;
+    }
+
+    if (res.config) {
+      state.config = res.config;
+      await dbPut('meta', { key: 'config', value: state.config });
+      updateHeaderBranding();
+    }
+    if (res.pins) {
+      state.pins = res.pins;
+      await dbPut('meta', { key: 'pins', value: state.pins });
+      const newRespPin = String(res.pins.PIN_RESPONSABLE || '').trim();
+      if (newRespPin && newRespPin !== state.session.pin) {
+        const newHash = await hashPin(newRespPin);
+        state.session.pin = newRespPin;
+        state.session.pinHash = newHash;
+        state.lastAccount = Object.assign({}, state.session);
+        await dbPut('meta', { key: 'session', value: state.session });
+        await dbPut('meta', { key: 'lastAccount', value: state.lastAccount });
+      }
+    }
+    updateAlertsNavBadge();
+    setMsg('Paramètres et codes PIN enregistrés avec succès.', false);
+    showToast('Paramètres mis à jour.');
+  } catch (err) {
+    setMsg('Impossible de joindre le serveur : ' + err.message, true);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Enregistrer les paramètres';
+  }
+}
+
+async function executePromoteClasses(mappings, triggerBtn) {
+  if (!navigator.onLine) {
+    showToast('Connexion internet requise pour transférer des classes.');
+    return;
+  }
+  if (!mappings || mappings.length === 0) return;
+
+  const origText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Transfert en cours...';
+  }
+
+  try {
+    const res = await apiPost({
+      action: 'promoteClasses',
+      pin: state.session.pin,
+      moniteur: state.session.moniteur,
+      mappings
+    });
+    if (!res || !res.ok) {
+      showToast((res && res.message) ? res.message : 'Erreur lors du transfert.', 4500);
+      return;
+    }
+
+    const mapById = {};
+    mappings.forEach((m) => { mapById[m.id] = String(m.nouvelleClasse); });
+    const nowIso = new Date().toISOString();
+    for (const e of state.enfants) {
+      if (mapById[e.ID]) {
+        e.Classe = mapById[e.ID];
+        e.Maj_Le = nowIso;
+        await dbPut('enfants', e);
+      }
+    }
+
+    state.promoteSelectedIds = {};
+    showToast((res.updated || mappings.length) + ' enfant(s) transféré(s) avec succès.');
+    renderAdminView();
+    syncAll(true);
+  } catch (err) {
+    showToast('Erreur réseau : ' + err.message, 4500);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
+}
+
+async function executeArchiveEnfant(childId, newStatut, triggerBtn) {
+  if (!navigator.onLine) {
+    showToast('Connexion internet requise pour modifier le statut d’une fiche.');
+    return;
+  }
+  const child = state.enfants.find((e) => e.ID === childId);
+  const childLabel = child ? fullName(child) : childId;
+
+  if (newStatut === 'Supprime') {
+    const ok = window.confirm('Marquer la fiche de « ' + childLabel + ' » comme supprimée ? (Vous pourrez toujours la restaurer plus tard.)');
+    if (!ok) return;
+  }
+
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    const res = await apiPost({
+      action: 'archiveEnfant',
+      pin: state.session.pin,
+      moniteur: state.session.moniteur,
+      id: childId,
+      statut: newStatut
+    });
+    if (!res || !res.ok) {
+      showToast((res && res.message) ? res.message : 'Impossible de modifier le statut.', 4500);
+      return;
+    }
+    if (child) {
+      child.Statut = newStatut;
+      child.Maj_Le = new Date().toISOString();
+      await dbPut('enfants', child);
+    }
+    updateAlertsNavBadge();
+    updateDuplicatesNavBadge();
+    const labelMap = { Actif: 'restaurée', Archive: 'archivée', Supprime: 'supprimée' };
+    showToast('Fiche de ' + childLabel + ' ' + (labelMap[newStatut] || 'mise à jour') + '.');
+    renderAdminView();
+    syncAll(true);
+  } catch (err) {
+    showToast('Erreur réseau : ' + err.message, 4500);
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+function bindAdminEvents() {
+  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.adminSubTab = btn.dataset.adminTab;
+      renderAdminView();
+    });
+  });
+
+  // --- Onglet Paramètres & PINs ---
+  const cfgForm = $('admin-config-form');
+  if (cfgForm) cfgForm.addEventListener('submit', handleAdminConfigSubmit);
+
+  const togglePinsBtn = $('admin-toggle-pins-btn');
+  if (togglePinsBtn) {
+    togglePinsBtn.addEventListener('click', () => {
+      state.adminShowPins = !state.adminShowPins;
+      ADMIN_PIN_META.forEach((pm) => {
+        const inp = $('cfg-' + pm.key);
+        if (inp) inp.type = state.adminShowPins ? 'text' : 'password';
+      });
+      togglePinsBtn.textContent = state.adminShowPins ? 'Masquer les PINs' : 'Afficher les PINs';
+    });
+  }
+
+  const loadPinsBtn = $('admin-load-pins-btn');
+  if (loadPinsBtn) {
+    loadPinsBtn.addEventListener('click', async () => {
+      await syncAll(false);
+      renderAdminView();
+    });
+  }
+
+  // --- Onglet Passage de classe ---
+  const autoPromoteBtn = $('admin-auto-promote-btn');
+  if (autoPromoteBtn) {
+    autoPromoteBtn.addEventListener('click', () => {
+      const mappings = [];
+      ['1', '2', '3', '4'].forEach((c) => {
+        const nextC = String(Number(c) + 1);
+        getActiveEnfants(c).forEach((e) => {
+          mappings.push({ id: e.ID, nouvelleClasse: nextC });
+        });
+      });
+      if (mappings.length === 0) return;
+      const ok = window.confirm(
+        'Confirmer le passage groupé de fin d’année pour ' + mappings.length + ' enfant(s) (1re→2e, 2e→3e, 3e→4e, 4e→5e) ?\n\nLes élèves de 5e classe ne seront pas modifiés.'
+      );
+      if (ok) executePromoteClasses(mappings, autoPromoteBtn);
+    });
+  }
+
+  const gotoC5Btn = $('admin-goto-archive-c5');
+  if (gotoC5Btn) {
+    gotoC5Btn.addEventListener('click', () => {
+      state.adminSubTab = 'archives';
+      state.archiveStatusFilter = 'Actif';
+      state.archiveClassFilter = '5';
+      state.archiveSearchQuery = '';
+      renderAdminView();
+    });
+  }
+
+  const srcSel = $('promote-source-sel');
+  if (srcSel) {
+    srcSel.addEventListener('change', () => {
+      state.promoteSourceClass = srcSel.value;
+      const num = Number(srcSel.value);
+      state.promoteTargetClass = num < 5 ? String(num + 1) : '5';
+      state.promoteSelectedIds = {};
+      renderAdminView();
+    });
+  }
+
+  const tgtSel = $('promote-target-sel');
+  if (tgtSel) {
+    tgtSel.addEventListener('change', () => {
+      state.promoteTargetClass = tgtSel.value;
+      renderAdminView();
+    });
+  }
+
+  const promSearch = $('promote-search');
+  if (promSearch) {
+    promSearch.addEventListener('input', () => {
+      state.promoteSearchQuery = promSearch.value;
+      const pos = promSearch.selectionStart;
+      renderAdminView();
+      const el = $('promote-search');
+      if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+    });
+  }
+
+  const selAllBtn = $('promote-select-all');
+  if (selAllBtn) {
+    selAllBtn.addEventListener('click', () => {
+      const q = normalizeText(state.promoteSearchQuery || '');
+      getActiveEnfants(state.promoteSourceClass)
+        .filter((e) => !q || matchesSearch(e, q))
+        .forEach((e) => { state.promoteSelectedIds[e.ID] = true; });
+      renderAdminView();
+    });
+  }
+
+  const selNoneBtn = $('promote-select-none');
+  if (selNoneBtn) {
+    selNoneBtn.addEventListener('click', () => {
+      state.promoteSelectedIds = {};
+      renderAdminView();
+    });
+  }
+
+  document.querySelectorAll('.promote-cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.promoteId;
+      if (cb.checked) state.promoteSelectedIds[id] = true;
+      else delete state.promoteSelectedIds[id];
+      renderAdminView();
+    });
+  });
+
+  const applyPromBtn = $('promote-apply-btn');
+  if (applyPromBtn) {
+    applyPromBtn.addEventListener('click', () => {
+      const ids = Object.keys(state.promoteSelectedIds).filter((id) => state.promoteSelectedIds[id]);
+      if (ids.length === 0) return;
+      const tgt = state.promoteTargetClass;
+      if (tgt === state.promoteSourceClass) {
+        showToast('Choisissez une classe de destination différente.');
+        return;
+      }
+      const ok = window.confirm('Transférer ' + ids.length + ' enfant(s) vers la ' + classeLabel(tgt) + ' ?');
+      if (!ok) return;
+      const mappings = ids.map((id) => ({ id, nouvelleClasse: tgt }));
+      executePromoteClasses(mappings, applyPromBtn);
+    });
+  }
+
+  // --- Onglet Archives & Fiches ---
+  document.querySelectorAll('[data-arch-status]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.archiveStatusFilter = btn.dataset.archStatus;
+      renderAdminView();
+    });
+  });
+
+  const archClassSel = $('arch-class-sel');
+  if (archClassSel) {
+    archClassSel.addEventListener('change', () => {
+      state.archiveClassFilter = archClassSel.value;
+      renderAdminView();
+    });
+  }
+
+  const archSearch = $('arch-search-input');
+  if (archSearch) {
+    archSearch.addEventListener('input', () => {
+      state.archiveSearchQuery = archSearch.value;
+      const pos = archSearch.selectionStart;
+      renderAdminView();
+      const el = $('arch-search-input');
+      if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+    });
+  }
+
+  document.querySelectorAll('[data-archive-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      executeArchiveEnfant(btn.dataset.childId, btn.dataset.archiveAction, btn);
+    });
+  });
+
+  // --- Onglet Système ---
   const pingBtn = $('admin-ping-btn');
   if (pingBtn) pingBtn.addEventListener('click', handleAdminPingTest);
   const syncBtn = $('admin-sync-btn');
