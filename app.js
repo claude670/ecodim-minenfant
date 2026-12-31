@@ -1,13 +1,13 @@
 /* ============================================================
  * ECODIM, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 6 (v2.7.0)
+ * Application PWA — Étape 6 (v2.7.1)
  * Inscription, Présences, Alertes, Doublons, Bilans & Admin
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.7.0';
+const PWA_VERSION = '2.7.1';
 
 const state = {
   db: null,
@@ -2528,18 +2528,18 @@ function computeReportData() {
 
   const validPresencesAllScope = state.presences.filter((p) => {
     if (String(p.Annule || '').toUpperCase() === 'OUI') return false;
-    if (!p.Date) return false;
+    if (!p.Date_Dimanche) return false;
     return classFilter === 'ALL' ? true : String(p.Classe_Reelle) === String(classFilter);
   });
 
   const periodPresences = validPresencesAllScope.filter((p) => {
-    if (state.reportPeriod === 'dimanche') return p.Date === state.reportDate;
-    if (state.reportPeriod === 'mois') return p.Date.startsWith(state.reportMonth);
-    return p.Date.startsWith(state.reportYear + '-');
+    if (state.reportPeriod === 'dimanche') return p.Date_Dimanche === state.reportDate;
+    if (state.reportPeriod === 'mois') return p.Date_Dimanche.startsWith(state.reportMonth);
+    return p.Date_Dimanche.startsWith(state.reportYear + '-');
   });
 
   // Dates distinctes dans la période
-  const datesSet = new Set(periodPresences.map((p) => p.Date));
+  const datesSet = new Set(periodPresences.map((p) => p.Date_Dimanche));
   const datesAsc = Array.from(datesSet).sort();
   const datesDesc = datesAsc.slice().reverse();
 
@@ -2561,8 +2561,8 @@ function computeReportData() {
   const globalUniqueChildren = new Set();
 
   periodPresences.forEach((p) => {
-    const cid = p.Enfant_ID;
-    const rec = bySundayMap[p.Date];
+    const cid = p.ID_Enfant;
+    const rec = bySundayMap[p.Date_Dimanche];
     if (!rec) return;
     if (p.Culte_Reel === '1er culte') {
       rec.c1Set.add(cid);
@@ -2574,10 +2574,9 @@ function computeReportData() {
     rec.uniqueSet.add(cid);
     globalUniqueChildren.add(cid);
     const ch = childMap[cid];
-    if (ch) {
-      if (ch.Sexe === 'F') rec.fillesSet.add(cid);
-      else if (ch.Sexe === 'M') rec.garconsSet.add(cid);
-    }
+    const sx = ch ? ch.Sexe : normalizeSexe(p.Sexe);
+    if (sx === 'F') rec.fillesSet.add(cid);
+    else if (sx === 'M') rec.garconsSet.add(cid);
   });
 
   const sundayRowsAsc = datesAsc.map((d) => {
@@ -2607,18 +2606,18 @@ function computeReportData() {
     const cEnfants = activeEnfants.filter((e) => String(e.Classe) === c);
     const gender = countGender(cEnfants);
     const cPres = periodPresences.filter((p) => String(p.Classe_Reelle) === c);
-    const cDates = new Set(cPres.map((p) => p.Date));
+    const cDates = new Set(cPres.map((p) => p.Date_Dimanche));
     const cUniquePeriod = new Set();
     let c1Total = 0;
     let c2Total = 0;
     const perDateUniq = {};
 
     cPres.forEach((p) => {
-      cUniquePeriod.add(p.Enfant_ID);
-      if (!perDateUniq[p.Date]) perDateUniq[p.Date] = { c1: new Set(), c2: new Set(), u: new Set() };
-      if (p.Culte_Reel === '1er culte') perDateUniq[p.Date].c1.add(p.Enfant_ID);
-      else if (p.Culte_Reel === '2e culte') perDateUniq[p.Date].c2.add(p.Enfant_ID);
-      perDateUniq[p.Date].u.add(p.Enfant_ID);
+      cUniquePeriod.add(p.ID_Enfant);
+      if (!perDateUniq[p.Date_Dimanche]) perDateUniq[p.Date_Dimanche] = { c1: new Set(), c2: new Set(), u: new Set() };
+      if (p.Culte_Reel === '1er culte') perDateUniq[p.Date_Dimanche].c1.add(p.ID_Enfant);
+      else if (p.Culte_Reel === '2e culte') perDateUniq[p.Date_Dimanche].c2.add(p.ID_Enfant);
+      perDateUniq[p.Date_Dimanche].u.add(p.ID_Enfant);
     });
 
     let sumU = 0;
@@ -2649,17 +2648,17 @@ function computeReportData() {
   let trendSeries = sundayRowsAsc;
   if (state.reportPeriod === 'dimanche') {
     const allDatesUpTo = Array.from(new Set(
-      validPresencesAllScope.filter((p) => p.Date <= state.reportDate).map((p) => p.Date)
+      validPresencesAllScope.filter((p) => p.Date_Dimanche <= state.reportDate).map((p) => p.Date_Dimanche)
     )).sort().slice(-8);
     trendSeries = allDatesUpTo.map((d) => {
       const u = new Set();
       const c1 = new Set();
       const c2 = new Set();
       validPresencesAllScope.forEach((p) => {
-        if (p.Date !== d) return;
-        u.add(p.Enfant_ID);
-        if (p.Culte_Reel === '1er culte') c1.add(p.Enfant_ID);
-        else if (p.Culte_Reel === '2e culte') c2.add(p.Enfant_ID);
+        if (p.Date_Dimanche !== d) return;
+        u.add(p.ID_Enfant);
+        if (p.Culte_Reel === '1er culte') c1.add(p.ID_Enfant);
+        else if (p.Culte_Reel === '2e culte') c2.add(p.ID_Enfant);
       });
       return { date: d, c1: c1.size, c2: c2.size, unique: u.size };
     });
@@ -2667,21 +2666,33 @@ function computeReportData() {
     trendSeries = trendSeries.slice(-14);
   }
 
-  // Répartition par quartier
-  const quartierCounts = {};
+  // Répartition par quartier (insensible à la casse et aux accents)
+  const quartierBuckets = {};
   activeEnfants.forEach((e) => {
-    const q = (e.Quartier || '').trim() || 'Non renseigné';
-    quartierCounts[q] = (quartierCounts[q] || 0) + 1;
+    const rawQ = (e.Quartier || '').trim();
+    const key = rawQ ? normalizeText(rawQ) : '__NONE__';
+    if (!quartierBuckets[key]) {
+      quartierBuckets[key] = {
+        name: rawQ ? formatName(rawQ) : 'Non renseigné',
+        count: 0,
+        isNone: !rawQ
+      };
+    }
+    quartierBuckets[key].count++;
   });
-  const quartierRows = Object.keys(quartierCounts)
-    .map((q) => ({
-      name: q,
-      count: quartierCounts[q],
-      pct: activeEnfants.length > 0 ? Math.round((quartierCounts[q] / activeEnfants.length) * 100) : 0
-    }))
+  const quartierRows = Object.keys(quartierBuckets)
+    .map((k) => {
+      const b = quartierBuckets[k];
+      return {
+        name: b.name,
+        count: b.count,
+        isNone: b.isNone,
+        pct: activeEnfants.length > 0 ? Math.round((b.count / activeEnfants.length) * 100) : 0
+      };
+    })
     .sort((a, b) => {
-      if (a.name === 'Non renseigné') return 1;
-      if (b.name === 'Non renseigné') return -1;
+      if (a.isNone) return 1;
+      if (b.isNone) return -1;
       return b.count - a.count || a.name.localeCompare(b.name, 'fr');
     });
 
@@ -2708,7 +2719,7 @@ function computeReportData() {
   const curY = new Date().getFullYear();
   const yearsSet = new Set([String(curY - 1), String(curY), String(curY + 1), String(state.reportYear)]);
   state.presences.forEach((p) => {
-    if (p.Date && /^\d{4}-/.test(p.Date)) yearsSet.add(p.Date.slice(0, 4));
+    if (p.Date_Dimanche && /^\d{4}-/.test(p.Date_Dimanche)) yearsSet.add(p.Date_Dimanche.slice(0, 4));
   });
   const availableYears = Array.from(yearsSet).sort().reverse();
 
@@ -2934,21 +2945,21 @@ function exportInscritsCsv(data) {
 
 function exportPresencesCsv(data) {
   const headers = [
-    'Date', 'Culte_Reel', 'Classe_Reelle', 'Enfant_ID', 'Nom_Complet', 'Sexe', 'Heure', 'Moniteur'
+    'Date_Dimanche', 'Culte_Reel', 'Classe_Reelle', 'ID_Enfant', 'Nom_Complet', 'Sexe', 'Horodatage_Saisie', 'Moniteur'
   ];
   const sorted = data.periodPresences.slice().sort((a, b) =>
     a.Date.localeCompare(b.Date) || String(a.Classe_Reelle).localeCompare(String(b.Classe_Reelle)) || a.Culte_Reel.localeCompare(b.Culte_Reel)
   );
   const rows = sorted.map((p) => {
-    const ch = data.childMap[p.Enfant_ID];
+    const ch = data.childMap[p.ID_Enfant];
     return [
-      p.Date,
+      p.Date_Dimanche,
       p.Culte_Reel,
       classeLabel(p.Classe_Reelle),
-      p.Enfant_ID,
-      ch ? fullName(ch) : p.Enfant_ID,
+      p.ID_Enfant,
+      ch ? fullName(ch) : p.ID_Enfant,
       ch ? ch.Sexe : '',
-      p.Heure || '',
+      p.Horodatage_Saisie || '',
       p.Moniteur || ''
     ];
   });
