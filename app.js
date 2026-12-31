@@ -1,13 +1,13 @@
 /* ============================================================
  * ECODIM MINENFANT, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 3 (v2.4.0)
- * Inscription, Présences (1er & 2e culte) & Classes générales
+ * Application PWA — Étape 4 (v2.5.0)
+ * Inscription, Présences, Alertes d’absences & Suivi des appels
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.4.0';
+const PWA_VERSION = '2.5.0';
 
 const state = {
   db: null,
@@ -32,7 +32,16 @@ const state = {
   searchQuery: '',
   culteFilter: 'habituels',    // 'habituels' | 'tous' | 'presents' | 'non_pointes'
   generaleFilter: 'presents',  // 'presents' | 'inscrits'
-  modalDupConfirmed: false
+  modalDupConfirmed: false,
+  // État de l'onglet Alertes (Étape 4)
+  alertsSubTab: 'contacter',     // 'contacter' | 'historique'
+  alertClassFilter: 'ALL',       // 'ALL' | '1' | '2' | '3' | '4' | '5'
+  alertLevelFilter: 'alertes',   // 'alertes' | 'rouge' | 'orange' | 'un' | 'tous'
+  alertOnlyUncontacted: false,
+  alertCalcMode: 'pointes',      // 'pointes' | 'calendrier'
+  alertSearchQuery: '',
+  historySearchQuery: '',
+  historyReasonFilter: 'ALL'
 };
 
 /* ---------- Utilitaires ---------- */
@@ -196,6 +205,83 @@ function sanitizePresence(raw) {
   return p;
 }
 
+function sanitizeSuivi(raw) {
+  const s = Object.assign({}, raw);
+  s.Suivi_ID = String(s.Suivi_ID || '').trim();
+  s.ID_Enfant = String(s.ID_Enfant || '').trim();
+  s.Date_Appel = normalizeDateStr(s.Date_Appel);
+  s.Moniteur = String(s.Moniteur || '').trim();
+  s.Raison = String(s.Raison || '').trim();
+  s.Commentaire = String(s.Commentaire || '').trim();
+  s.Prochaine_Action = String(s.Prochaine_Action || '').trim();
+  s.Horodatage_Sync = String(s.Horodatage_Sync || '').trim();
+  return s;
+}
+
+function getAlertThresholds() {
+  const cfg = state.config || {};
+  const rawO = cfg.seuilOrange !== undefined ? cfg.seuilOrange : cfg.SEUIL_ALERTE_ORANGE;
+  const rawR = cfg.seuilRouge !== undefined ? cfg.seuilRouge : cfg.SEUIL_ALERTE_ROUGE;
+  const orange = Math.max(1, parseInt(rawO, 10) || 2);
+  const rouge = Math.max(orange, parseInt(rawR, 10) || 3);
+  return { orange, rouge };
+}
+
+function normalizePhoneRDC(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return null;
+  // Si plusieurs numéros séparés par / , ; on prend le premier exploitable
+  const first = txt.split(/[\/,;]+/)[0] || '';
+  const hasPlus = first.trim().startsWith('+');
+  let digits = first.replace(/\D/g, '');
+  if (digits.length < 8) return null;
+
+  if (digits.startsWith('00243') && digits.length >= 13) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith('243') && digits.length >= 12) {
+    // déjà au format international RDC
+  } else if (digits.startsWith('0') && digits.length === 10) {
+    digits = '243' + digits.slice(1);
+  } else if (!hasPlus && digits.length === 9) {
+    digits = '243' + digits;
+  }
+
+  return {
+    display: first.trim(),
+    tel: '+' + digits,
+    wa: digits
+  };
+}
+
+function getBestChildPhone(enfant) {
+  if (!enfant) return null;
+  const pTuteur = normalizePhoneRDC(enfant.Tel_Tuteur);
+  if (pTuteur) return Object.assign({}, pTuteur, { source: 'Parent / tuteur' });
+  const pEnfant = normalizePhoneRDC(enfant.Tel_Enfant);
+  if (pEnfant) return Object.assign({}, pEnfant, { source: 'Enfant' });
+  return null;
+}
+
+function buildWhatsAppUrl(enfant, phoneInfo, absencesCount) {
+  if (!phoneInfo) return '';
+  const tuteur = String(enfant.Noms_Tuteur || '').trim();
+  const salutation = tuteur ? 'Bonjour ' + tuteur + ',' : 'Bonjour cher parent,';
+  const moniteur = formatName((state.session && state.session.moniteur) || 'l’équipe');
+  const childLabel = String(enfant.Prenom || enfant.Nom || 'votre enfant').trim();
+  const classe = classeLabel(enfant.Classe);
+  let absenceText;
+  if (absencesCount >= 2) {
+    absenceText = 'Nous n’avons pas vu ' + childLabel + ' lors des ' + absencesCount + ' derniers dimanches à la ' + classe;
+  } else if (absencesCount === 1) {
+    absenceText = 'Nous n’avons pas vu ' + childLabel + ' dimanche dernier à la ' + classe;
+  } else {
+    absenceText = 'Nous prenons des nouvelles de ' + childLabel + ' (' + classe + ')';
+  }
+  const msg = salutation + ' ici ' + moniteur + ' de l’ECODIM MINENFANT (Paroisse de Limete — ECC 3ᵉ CBCA). ' +
+    absenceText + ' et nous voulions prendre de ses nouvelles. Que Dieu vous bénisse !';
+  return 'https://wa.me/' + phoneInfo.wa + '?text=' + encodeURIComponent(msg);
+}
+
 let toastTimer = null;
 function showToast(msg, duration) {
   const el = $('toast');
@@ -340,6 +426,7 @@ function updateNetworkUI() {
   if (heroPendingEl) {
     heroPendingEl.textContent = count > 0 ? count + ' en attente' : 'À jour';
   }
+  updateAlertsNavBadge();
 }
 
 async function loadLocalState() {
@@ -361,7 +448,7 @@ async function loadLocalState() {
   state.serverVersion = verRec ? verRec.value : null;
   state.enfants = enfants.map(sanitizeEnfant);
   state.presences = presences.map(sanitizePresence);
-  state.suivis = suivis;
+  state.suivis = (suivis || []).map(sanitizeSuivi);
   state.outbox = outbox.sort((a, b) => (a.seq || 0) - (b.seq || 0));
 }
 
@@ -407,6 +494,14 @@ async function applyIdMapLocally(idMap) {
     if (idMap[p.ID_Enfant]) {
       p.ID_Enfant = idMap[p.ID_Enfant];
       await dbPut('presences', p);
+    }
+  }
+
+  for (let i = 0; i < state.suivis.length; i++) {
+    const s = state.suivis[i];
+    if (idMap[s.ID_Enfant]) {
+      s.ID_Enfant = idMap[s.ID_Enfant];
+      await dbPut('suivis', s);
     }
   }
 
@@ -519,7 +614,7 @@ async function syncAll(silent) {
       if (state.outbox.length === 0) {
         state.enfants = (res.enfants || []).map(sanitizeEnfant);
         state.presences = (res.presences || []).map(sanitizePresence);
-        state.suivis = res.suivis || [];
+        state.suivis = (res.suivis || []).map(sanitizeSuivi);
         if (res.config) state.config = res.config;
         state.lastSync = new Date().toISOString();
 
@@ -642,6 +737,10 @@ async function handleLogout() {
     $('login-moniteur').value = state.lastAccount.moniteur;
   }
   clearLoginError();
+  ['nav-alerts-badge-top', 'nav-alerts-badge-bot'].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.add('hidden');
+  });
   $('app-screen').classList.add('hidden');
   $('login-screen').classList.remove('hidden');
   showToast('Déconnecté.');
@@ -830,6 +929,7 @@ function openChildModal(options) {
     $('cf-adresse').value = editChild.Adresse || '';
     $('cf-famille').value = editChild.Famille || '';
     $('cf-mark-present-wrap').classList.add('hidden');
+    $('cf-suivi-btn').classList.remove('hidden');
     $('cf-submit-btn').textContent = 'Enregistrer les modifications';
   } else {
     $('child-modal-title').textContent = 'Enregistrer un enfant';
@@ -843,6 +943,7 @@ function openChildModal(options) {
     $('cf-mark-culte').value = activeCulte;
     $('cf-mark-present-text').textContent = 'Marquer présent(e) le ' + formatShortDateFR(state.selectedDate);
     $('cf-mark-present-wrap').classList.remove('hidden');
+    $('cf-suivi-btn').classList.add('hidden');
     $('cf-submit-btn').textContent = 'Enregistrer & Marquer présent';
   }
 
@@ -1048,6 +1149,697 @@ async function handleChildFormSubmit(e) {
   }
 }
 
+/* ---------- Données métier : Alertes d'absences & Suivis (Étape 4) ---------- */
+
+function getScopedSuivis(classeOpt) {
+  const activeIds = new Set(getActiveEnfants(classeOpt).map((e) => e.ID));
+  return state.suivis
+    .filter((s) => activeIds.has(s.ID_Enfant))
+    .sort((a, b) => {
+      const dc = String(b.Date_Appel || '').localeCompare(String(a.Date_Appel || ''));
+      if (dc !== 0) return dc;
+      return String(b.Suivi_ID || '').localeCompare(String(a.Suivi_ID || ''));
+    });
+}
+
+function getPendingSuiviIds() {
+  const set = new Set();
+  state.outbox.forEach((op) => {
+    if (op.type === 'ADD_SUIVI' && op.payload && op.payload.Suivi_ID) {
+      set.add(String(op.payload.Suivi_ID));
+    }
+  });
+  return set;
+}
+
+function computeCalendarSundaysDesc(startYmd, endYmd) {
+  const dates = [];
+  if (!startYmd || !endYmd || startYmd > endYmd) return dates;
+  let cursor = endYmd;
+  let guard = 0;
+  while (cursor >= startYmd && guard < 120) {
+    dates.push(cursor);
+    cursor = shiftDays(cursor, -7);
+    guard++;
+  }
+  return dates;
+}
+
+function computeAbsenceRecords(classeOpt) {
+  const thresholds = getAlertThresholds();
+  const refSunday = getMostRecentSunday();
+  const mode = state.alertCalcMode === 'calendrier' ? 'calendrier' : 'pointes';
+  const activeEnfants = getActiveEnfants(classeOpt);
+
+  // Présences actives par enfant (toutes classes confondues pour éviter une fausse absence)
+  // et dimanches pointés par classe
+  const presentDatesByChild = {};
+  const pointedByClass = { '1': new Set(), '2': new Set(), '3': new Set(), '4': new Set(), '5': new Set() };
+  let earliestGlobalDate = '';
+
+  state.presences.forEach((p) => {
+    if (p.Annule === 'OUI') return;
+    const d = normalizeDateStr(p.Date_Dimanche);
+    if (!d) return;
+    if (!earliestGlobalDate || d < earliestGlobalDate) earliestGlobalDate = d;
+    if (!presentDatesByChild[p.ID_Enfant]) presentDatesByChild[p.ID_Enfant] = new Set();
+    presentDatesByChild[p.ID_Enfant].add(d);
+    if (d <= refSunday && pointedByClass[p.Classe_Reelle]) {
+      pointedByClass[p.Classe_Reelle].add(d);
+    }
+  });
+
+  // Suivis groupés par enfant, triés du plus récent au plus ancien
+  const suivisByChild = {};
+  state.suivis.forEach((s) => {
+    if (!suivisByChild[s.ID_Enfant]) suivisByChild[s.ID_Enfant] = [];
+    suivisByChild[s.ID_Enfant].push(s);
+  });
+  Object.keys(suivisByChild).forEach((cid) => {
+    suivisByChild[cid].sort((a, b) => {
+      const dc = String(b.Date_Appel || '').localeCompare(String(a.Date_Appel || ''));
+      if (dc !== 0) return dc;
+      return String(b.Suivi_ID || '').localeCompare(String(a.Suivi_ID || ''));
+    });
+  });
+
+  const sortedPointed = {};
+  ['1', '2', '3', '4', '5'].forEach((c) => {
+    sortedPointed[c] = Array.from(pointedByClass[c]).sort((a, b) => b.localeCompare(a));
+  });
+
+  const defaultCalStart = earliestGlobalDate
+    ? getMostRecentSunday(parseLocalYMD(earliestGlobalDate))
+    : shiftDays(refSunday, -84);
+  const hardCalFloor = shiftDays(refSunday, -364);
+
+  const records = activeEnfants.map((enfant) => {
+    const pSet = presentDatesByChild[enfant.ID] || new Set();
+    const sortedPresent = Array.from(pSet).sort((a, b) => b.localeCompare(a));
+    const lastPresentDate = sortedPresent[0] || '';
+    const inscritDate = normalizeDateStr(enfant.Date_Inscription);
+
+    let candidateSundays = [];
+    if (mode === 'pointes') {
+      const classDates = sortedPointed[enfant.Classe] || [];
+      candidateSundays = inscritDate
+        ? classDates.filter((d) => d >= inscritDate)
+        : classDates;
+    } else {
+      let startBound = inscritDate || defaultCalStart;
+      if (startBound < hardCalFloor) startBound = hardCalFloor;
+      // Aligner sur le dimanche >= startBound si inscrit en semaine
+      const sd = parseLocalYMD(startBound);
+      if (sd.getDay() !== 0) {
+        startBound = shiftDays(getMostRecentSunday(sd), 7);
+      }
+      candidateSundays = computeCalendarSundaysDesc(startBound, refSunday);
+    }
+
+    const missedDates = [];
+    for (let i = 0; i < candidateSundays.length; i++) {
+      const d = candidateSundays[i];
+      if (pSet.has(d)) break;
+      missedDates.push(d);
+    }
+
+    const absences = missedDates.length;
+    let level = 'ok';
+    if (absences >= thresholds.rouge) level = 'rouge';
+    else if (absences >= thresholds.orange) level = 'orange';
+    else if (absences === 1) level = 'un';
+
+    const childSuivis = suivisByChild[enfant.ID] || [];
+    const lastSuivi = childSuivis[0] || null;
+    const latestMissed = missedDates[0] || '';
+    const oldestMissed = missedDates[missedDates.length - 1] || '';
+
+    let contactState = 'none'; // 'none' | 'contacted' | 'recontact'
+    if (absences > 0 && lastSuivi && lastSuivi.Date_Appel) {
+      if (latestMissed && lastSuivi.Date_Appel >= latestMissed) {
+        contactState = 'contacted';
+      } else if (oldestMissed && lastSuivi.Date_Appel >= oldestMissed) {
+        contactState = 'recontact';
+      }
+    }
+
+    return {
+      enfant,
+      absences,
+      level,
+      missedDates,
+      lastPresentDate,
+      suivis: childSuivis,
+      lastSuivi,
+      contactState,
+      isPendingCall: (level === 'rouge' || level === 'orange') && contactState !== 'contacted',
+      totalSundaysEvaluated: candidateSundays.length
+    };
+  });
+
+  const levelRank = { rouge: 3, orange: 2, un: 1, ok: 0 };
+  records.sort((a, b) => {
+    const ap = a.isPendingCall ? 1 : 0;
+    const bp = b.isPendingCall ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    if (levelRank[a.level] !== levelRank[b.level]) return levelRank[b.level] - levelRank[a.level];
+    if (a.absences !== b.absences) return b.absences - a.absences;
+    return fullName(a.enfant).localeCompare(fullName(b.enfant), 'fr', { sensitivity: 'base' });
+  });
+
+  const stats = {
+    rouge: 0,
+    orange: 0,
+    un: 0,
+    pendingAlerts: 0,
+    totalAlerts: 0
+  };
+  records.forEach((r) => {
+    if (r.level === 'rouge') { stats.rouge++; stats.totalAlerts++; }
+    else if (r.level === 'orange') { stats.orange++; stats.totalAlerts++; }
+    else if (r.level === 'un') { stats.un++; }
+    if (r.isPendingCall) stats.pendingAlerts++;
+  });
+
+  return { records, stats, thresholds, refSunday, mode };
+}
+
+function updateAlertsNavBadge() {
+  if (!state.session) return;
+  const { stats } = computeAbsenceRecords(null);
+  const n = stats.pendingAlerts;
+  const topEl = $('nav-alerts-badge-top');
+  const botEl = $('nav-alerts-badge-bot');
+  if (topEl) {
+    topEl.textContent = n > 99 ? '99+' : String(n);
+    topEl.classList.toggle('hidden', n === 0);
+  }
+  if (botEl) {
+    botEl.textContent = n > 99 ? '99+' : String(n);
+    botEl.classList.toggle('hidden', n === 0);
+  }
+}
+
+/* ---------- Modale Suivi des appels ---------- */
+
+function openSuiviModal(childId) {
+  const child = state.enfants.find((e) => e.ID === childId);
+  if (!child) return;
+
+  const { records } = computeAbsenceRecords(null);
+  const rec = records.find((r) => r.enfant.ID === childId) || {
+    enfant: child,
+    absences: 0,
+    missedDates: [],
+    lastPresentDate: '',
+    suivis: state.suivis.filter((s) => s.ID_Enfant === childId)
+  };
+
+  $('suivi-modal-title').textContent = fullName(child);
+  const subParts = [classeLabel(child.Classe)];
+  if (rec.absences > 0) subParts.push(rec.absences + ' dim. absent');
+  else subParts.push('Régulier');
+  if (rec.lastPresentDate) subParts.push('Dernière présence : ' + formatShortDateFR(rec.lastPresentDate));
+  $('suivi-modal-sub').textContent = subParts.join(' • ');
+
+  $('sf-child-id').value = child.ID;
+  $('sf-date').value = toLocalYMD(new Date());
+  $('sf-date').max = toLocalYMD(new Date());
+  $('sf-raison').value = '';
+  $('sf-action').value = 'Attendu dimanche prochain';
+  $('sf-commentaire').value = '';
+  $('sf-error').classList.add('hidden');
+
+  // Carte de contact rapide
+  const phoneInfo = getBestChildPhone(child);
+  const tuteurLabel = String(child.Noms_Tuteur || '').trim() || 'Parent / tuteur non renseigné';
+  const contactCard = $('suivi-contact-card');
+
+  if (phoneInfo) {
+    const waUrl = buildWhatsAppUrl(child, phoneInfo, rec.absences);
+    contactCard.innerHTML = `
+      <div class="contact-card-info">
+        <strong>${esc(tuteurLabel)}</strong>
+        <span>${esc(phoneInfo.source)} : ${esc(phoneInfo.tel)}${child.Quartier ? ' • ' + esc(child.Quartier) : ''}</span>
+      </div>
+      <div class="contact-card-actions">
+        <a href="tel:${esc(phoneInfo.tel)}" class="btn btn-tel btn-sm">Appeler</a>
+        <a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-wa btn-sm">WhatsApp</a>
+        <button id="suivi-copy-phone-btn" type="button" class="btn btn-outline btn-sm" data-copy-phone="${esc(phoneInfo.tel)}">Copier n°</button>
+      </div>`;
+    const copyBtn = $('suivi-copy-phone-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => copyPhoneToClipboard(phoneInfo.tel));
+    }
+  } else {
+    contactCard.innerHTML = `
+      <div class="contact-card-info">
+        <strong>${esc(tuteurLabel)}</strong>
+        <span>Aucun numéro de téléphone enregistré pour cet enfant.</span>
+      </div>
+      <div class="contact-card-actions">
+        <button id="suivi-edit-child-btn" type="button" class="btn btn-outline btn-sm">Ajouter un numéro</button>
+      </div>`;
+    const editBtn = $('suivi-edit-child-btn');
+    if (editBtn) {
+      editBtn.addEventListener('click', () => {
+        closeSuiviModal();
+        openChildModal({ child });
+      });
+    }
+  }
+
+  renderSuiviChildHistory(child.ID);
+  $('suivi-modal').classList.remove('hidden');
+}
+
+function closeSuiviModal() {
+  $('suivi-modal').classList.add('hidden');
+}
+
+function renderSuiviChildHistory(childId) {
+  const pendingIds = getPendingSuiviIds();
+  const list = state.suivis
+    .filter((s) => s.ID_Enfant === childId)
+    .sort((a, b) => {
+      const dc = String(b.Date_Appel || '').localeCompare(String(a.Date_Appel || ''));
+      if (dc !== 0) return dc;
+      return String(b.Suivi_ID || '').localeCompare(String(a.Suivi_ID || ''));
+    });
+
+  const container = $('suivi-child-history');
+  if (list.length === 0) {
+    container.innerHTML = '<p class="thresholds-hint" style="margin:0;">Aucun appel enregistré pour cet enfant pour le moment.</p>';
+    return;
+  }
+
+  container.innerHTML = '<div class="suivi-mini-list">' + list.map((s) => {
+    const isPending = pendingIds.has(s.Suivi_ID);
+    return `
+      <div class="suivi-mini-item">
+        <div class="suivi-mini-head">
+          <span>${esc(formatShortDateFR(s.Date_Appel))} • ${esc(s.Raison || 'Suivi')}</span>
+          <span class="suivi-mini-sub">${esc(s.Moniteur || 'Moniteur')}${isPending ? ' • En attente' : ''}</span>
+        </div>
+        ${s.Prochaine_Action ? '<div class="suivi-mini-sub">Prochaine action : ' + esc(s.Prochaine_Action) + '</div>' : ''}
+        ${s.Commentaire ? '<div class="suivi-comment">' + esc(s.Commentaire) + '</div>' : ''}
+      </div>`;
+  }).join('') + '</div>';
+}
+
+async function copyPhoneToClipboard(phone) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(phone);
+      showToast('Numéro copié : ' + phone);
+      return;
+    }
+  } catch (err) {}
+  showToast('Numéro : ' + phone, 4000);
+}
+
+async function handleSuiviFormSubmit(e) {
+  e.preventDefault();
+  const errBox = $('sf-error');
+  errBox.classList.add('hidden');
+
+  const childId = $('sf-child-id').value.trim();
+  const dateAppel = normalizeDateStr($('sf-date').value) || toLocalYMD(new Date());
+  const raison = $('sf-raison').value.trim();
+  const prochaineAction = $('sf-action').value.trim();
+  const commentaire = $('sf-commentaire').value.trim();
+
+  if (!childId) return;
+  if (!raison) {
+    errBox.textContent = 'Veuillez sélectionner une raison d’absence.';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  const child = state.enfants.find((x) => x.ID === childId);
+  const suiviObj = sanitizeSuivi({
+    Suivi_ID: genId('SUV'),
+    ID_Enfant: childId,
+    Date_Appel: dateAppel,
+    Moniteur: state.session.moniteur,
+    Raison: raison,
+    Commentaire: commentaire,
+    Prochaine_Action: prochaineAction,
+    Horodatage_Sync: ''
+  });
+
+  state.suivis.push(suiviObj);
+  await dbPut('suivis', suiviObj);
+
+  await queueOperation('ADD_SUIVI', {
+    Suivi_ID: suiviObj.Suivi_ID,
+    ID_Enfant: suiviObj.ID_Enfant,
+    Date_Appel: suiviObj.Date_Appel,
+    Moniteur: suiviObj.Moniteur,
+    Raison: suiviObj.Raison,
+    Commentaire: suiviObj.Commentaire,
+    Prochaine_Action: suiviObj.Prochaine_Action
+  });
+
+  closeSuiviModal();
+  updateAlertsNavBadge();
+  showToast('Suivi enregistré' + (child ? ' pour ' + fullName(child) : '') + ' !');
+  renderCurrentView();
+}
+
+/* ---------- Vue Alertes & Suivi des appels ---------- */
+
+function renderAlertsView() {
+  const isAdmin = state.session.role === 'RESPONSABLE';
+  const classFilter = isAdmin ? (state.alertClassFilter || 'ALL') : String(state.session.classeScope);
+  const scopedClass = classFilter === 'ALL' ? null : classFilter;
+
+  const { records, stats, thresholds, mode } = computeAbsenceRecords(scopedClass);
+  const scopedSuivis = getScopedSuivis(scopedClass);
+
+  // Sélecteur de classe
+  const classSelectorHtml = isAdmin
+    ? `<div class="class-selector">
+         <button type="button" class="class-pill-btn ${classFilter === 'ALL' ? 'active' : ''}" data-alert-class="ALL">Toutes</button>
+         ${['1', '2', '3', '4', '5'].map((c) => `
+           <button type="button" class="class-pill-btn ${classFilter === c ? 'active' : ''}" data-alert-class="${c}">
+             ${esc(classeLabel(c))}
+           </button>`).join('')}
+       </div>`
+    : `<div class="class-selector">
+         <span class="class-pill-btn active" style="cursor:default;">${esc(classeLabel(classFilter))}</span>
+       </div>`;
+
+  // Barre de mode de calcul & seuils
+  const metaBarHtml = `
+    <div class="alerts-meta-bar">
+      <div class="summary-stats">
+        <span class="stat-chip stat-chip-danger">Rouge (${thresholds.rouge}+) : ${stats.rouge}</span>
+        <span class="stat-chip stat-chip-warn">Orange (${thresholds.orange}) : ${stats.orange}</span>
+        <span class="stat-chip">1 absence : ${stats.un}</span>
+        <span class="stat-chip">Appels : ${scopedSuivis.length}</span>
+      </div>
+      <div class="mode-switch" role="group" aria-label="Mode de calcul des absences">
+        <button type="button" class="mode-btn ${mode === 'pointes' ? 'active' : ''}" data-alert-mode="pointes" title="Ne compte que les dimanches où la classe a été pointée">Dimanches pointés</button>
+        <button type="button" class="mode-btn ${mode === 'calendrier' ? 'active' : ''}" data-alert-mode="calendrier" title="Compte tous les dimanches depuis l’inscription">Tous les dimanches</button>
+      </div>
+    </div>`;
+
+  // 2 sous-onglets
+  const subtabsHtml = `
+    <div class="subtabs-bar alerts-subtabs" role="tablist">
+      <button type="button" class="subtab-btn ${state.alertsSubTab === 'contacter' ? 'active' : ''}" data-alert-subtab="contacter">
+        <span>À contacter</span><span class="subtab-count">${stats.pendingAlerts}</span>
+      </button>
+      <button type="button" class="subtab-btn ${state.alertsSubTab === 'historique' ? 'active' : ''}" data-alert-subtab="historique">
+        <span>Historique des appels</span><span class="subtab-count">${scopedSuivis.length}</span>
+      </button>
+    </div>`;
+
+  const bodyHtml = state.alertsSubTab === 'historique'
+    ? buildAlertsHistoryHtml(scopedSuivis, isAdmin && classFilter === 'ALL')
+    : buildAlertsListHtml(records, thresholds, isAdmin && classFilter === 'ALL', mode);
+
+  $('view-container').innerHTML = `
+    ${classSelectorHtml}
+    ${metaBarHtml}
+    ${subtabsHtml}
+    <div class="card">
+      ${bodyHtml}
+    </div>`;
+
+  bindAlertsEvents();
+}
+
+function buildAlertsListHtml(records, thresholds, showClassTag, mode) {
+  const normQ = normalizeText(state.alertSearchQuery);
+  const filtered = records.filter((r) => {
+    if (normQ && !matchesSearch(r.enfant, normQ)) return false;
+    if (state.alertOnlyUncontacted && r.contactState === 'contacted') return false;
+    switch (state.alertLevelFilter) {
+      case 'alertes': return r.level === 'rouge' || r.level === 'orange';
+      case 'rouge': return r.level === 'rouge';
+      case 'orange': return r.level === 'orange';
+      case 'un': return r.level === 'un';
+      case 'tous': return true;
+      default: return r.level === 'rouge' || r.level === 'orange';
+    }
+  });
+
+  const modeHint = mode === 'pointes'
+    ? 'Mode <strong>Dimanches pointés</strong> : seules les séances où la classe a au moins une présence sont comptées, afin d’éviter les fausses alertes au démarrage.'
+    : 'Mode <strong>Tous les dimanches</strong> : chaque dimanche écoulé depuis l’inscription de l’enfant est compté.';
+
+  const emptyMessage = state.alertLevelFilter === 'alertes' && !normQ
+    ? 'Aucune alerte d’absence pour le moment ! Tous les enfants sont suivis ou réguliers.'
+    : 'Aucun enfant ne correspond à ce filtre.';
+
+  const listHtml = filtered.length === 0
+    ? `<div class="empty-state">
+         <p>${emptyMessage}</p>
+         ${state.alertLevelFilter !== 'tous' ? '<button type="button" class="btn btn-outline btn-sm" data-alert-filter="tous">Voir tous les enfants inscrits</button>' : ''}
+       </div>`
+    : `<div class="alert-list">
+         ${filtered.map((r) => {
+           const e = r.enfant;
+           const phoneInfo = getBestChildPhone(e);
+           const waUrl = phoneInfo ? buildWhatsAppUrl(e, phoneInfo, r.absences) : '';
+
+           let absBadge = '<span class="tag tag-both">Régulier</span>';
+           if (r.level === 'rouge') absBadge = '<span class="tag tag-danger">' + r.absences + ' dim. absent</span>';
+           else if (r.level === 'orange') absBadge = '<span class="tag tag-warn">' + r.absences + ' dim. absent</span>';
+           else if (r.level === 'un') absBadge = '<span class="tag tag-soft">1 dim. absent</span>';
+
+           let contactBadge = '';
+           if (r.contactState === 'contacted' && r.lastSuivi) {
+             contactBadge = '<span class="tag tag-contacted">Appelé le ' + esc(formatShortDateFR(r.lastSuivi.Date_Appel)) + '</span>';
+           } else if (r.contactState === 'recontact' && r.lastSuivi) {
+             contactBadge = '<span class="tag tag-warn">À relancer (' + esc(formatShortDateFR(r.lastSuivi.Date_Appel)) + ')</span>';
+           }
+
+           const tuteurTxt = String(e.Noms_Tuteur || '').trim();
+           const missedShort = r.missedDates.slice(0, 4).map((d) => formatShortDateFR(d).slice(0, 5)).join(', ') +
+             (r.missedDates.length > 4 ? '…' : '');
+           const lastPresTxt = r.lastPresentDate
+             ? 'Dernière présence : <strong>' + esc(formatShortDateFR(r.lastPresentDate)) + '</strong>'
+             : 'Aucune présence enregistrée';
+
+           const lastNoteTxt = r.lastSuivi
+             ? '<br>Dernier suivi (' + esc(formatShortDateFR(r.lastSuivi.Date_Appel)) + ') : ' + esc(r.lastSuivi.Raison || 'Appel') +
+               (r.lastSuivi.Moniteur ? ' — ' + esc(r.lastSuivi.Moniteur) : '')
+             : '';
+
+           return `
+             <div class="alert-row level-${esc(r.level)}">
+               <div class="alert-row-top">
+                 <div class="child-left">
+                   <div class="child-avatar ${e.Sexe === 'F' ? 'sex-f' : 'sex-m'}">${esc(getInitials(e))}</div>
+                   <div class="child-info">
+                     <div class="child-name">${esc(fullName(e))}</div>
+                     <div class="child-meta">
+                       ${showClassTag ? '<span class="tag tag-soft">' + esc(classeLabel(e.Classe)) + '</span>' : ''}
+                       ${tuteurTxt ? '<span>Parent : ' + esc(tuteurTxt) + '</span>' : ''}
+                       ${phoneInfo ? '<span>' + esc(phoneInfo.tel) + '</span>' : '<span>Pas de numéro</span>'}
+                     </div>
+                   </div>
+                 </div>
+                 <div class="alert-badges">
+                   ${absBadge}
+                   ${contactBadge}
+                 </div>
+               </div>
+
+               <div class="alert-row-details">
+                 <div class="alert-row-info">
+                   ${lastPresTxt}${missedShort ? ' • Manqué : ' + esc(missedShort) : ''}${lastNoteTxt}
+                 </div>
+                 <div class="alert-row-actions">
+                   ${phoneInfo ? '<a href="tel:' + esc(phoneInfo.tel) + '" class="btn btn-tel btn-sm">Appeler</a>' : ''}
+                   ${phoneInfo ? '<a href="' + esc(waUrl) + '" target="_blank" rel="noopener" class="btn btn-wa btn-sm">WhatsApp</a>' : ''}
+                   <button type="button" class="btn btn-accent btn-sm" data-open-suivi="${esc(e.ID)}">+ Suivi</button>
+                   <button type="button" class="edit-btn" title="Modifier la fiche / numéro" data-alert-edit="${esc(e.ID)}">✎</button>
+                 </div>
+               </div>
+             </div>`;
+         }).join('')}
+       </div>`;
+
+  return `
+    <div class="toolbar">
+      <input id="alerts-search-input" type="search" class="search-input" placeholder="Rechercher un enfant, un parent ou un numéro..." value="${esc(state.alertSearchQuery)}">
+    </div>
+    <div class="toolbar" style="margin-top:-4px;">
+      <div class="filter-pills">
+        <button type="button" class="filter-pill ${state.alertLevelFilter === 'alertes' ? 'active' : ''}" data-alert-filter="alertes">Alertes (${thresholds.orange}+)</button>
+        <button type="button" class="filter-pill ${state.alertLevelFilter === 'rouge' ? 'active' : ''}" data-alert-filter="rouge">Rouge (${thresholds.rouge}+)</button>
+        <button type="button" class="filter-pill ${state.alertLevelFilter === 'orange' ? 'active' : ''}" data-alert-filter="orange">Orange (${thresholds.orange})</button>
+        <button type="button" class="filter-pill ${state.alertLevelFilter === 'un' ? 'active' : ''}" data-alert-filter="un">1 absence</button>
+        <button type="button" class="filter-pill ${state.alertLevelFilter === 'tous' ? 'active' : ''}" data-alert-filter="tous">Tous</button>
+      </div>
+      <button type="button" class="filter-pill filter-pill-toggle ${state.alertOnlyUncontacted ? 'active' : ''}" id="btn-toggle-uncontacted">
+        ${state.alertOnlyUncontacted ? 'Non contactés ✓' : 'Non contactés seuls'}
+      </button>
+    </div>
+
+    ${listHtml}
+
+    <p class="thresholds-hint" style="margin:14px 2px 0;">${modeHint}</p>
+  `;
+}
+
+function buildAlertsHistoryHtml(scopedSuivis, showClassTag) {
+  const enfantMap = {};
+  state.enfants.forEach((e) => { enfantMap[e.ID] = e; });
+  const pendingIds = getPendingSuiviIds();
+
+  const reasons = Array.from(new Set(scopedSuivis.map((s) => s.Raison).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr'));
+  const normQ = normalizeText(state.historySearchQuery);
+
+  const filtered = scopedSuivis.filter((s) => {
+    if (state.historyReasonFilter !== 'ALL' && s.Raison !== state.historyReasonFilter) return false;
+    if (!normQ) return true;
+    const child = enfantMap[s.ID_Enfant];
+    const hay = normalizeText([
+      child ? fullName(child) : s.ID_Enfant,
+      s.Moniteur, s.Raison, s.Commentaire, s.Prochaine_Action, s.Date_Appel
+    ].join(' '));
+    return hay.includes(normQ);
+  });
+
+  const listHtml = filtered.length === 0
+    ? `<div class="empty-state">
+         <p style="margin-bottom:0;">${scopedSuivis.length === 0
+           ? 'Aucun appel n’a encore été enregistré.'
+           : 'Aucun suivi ne correspond à cette recherche.'}</p>
+       </div>`
+    : `<div class="alert-list">
+         ${filtered.map((s) => {
+           const child = enfantMap[s.ID_Enfant];
+           const isPending = pendingIds.has(s.Suivi_ID);
+           return `
+             <div class="suivi-card">
+               <div class="suivi-card-head">
+                 <button type="button" class="suivi-card-title" data-open-suivi="${esc(s.ID_Enfant)}">
+                   ${esc(child ? fullName(child) : s.ID_Enfant)}
+                 </button>
+                 <div class="alert-badges">
+                   ${showClassTag && child ? '<span class="tag tag-soft">' + esc(classeLabel(child.Classe)) + '</span>' : ''}
+                   <span class="tag tag-1er">${esc(s.Raison || 'Suivi')}</span>
+                   ${isPending ? '<span class="tag tag-warn">En attente de sync</span>' : ''}
+                 </div>
+               </div>
+               <div class="suivi-card-meta">
+                 <span><strong>${esc(formatShortDateFR(s.Date_Appel))}</strong></span>
+                 <span>• Par ${esc(s.Moniteur || 'Moniteur')}</span>
+                 ${s.Prochaine_Action ? '<span>• Action : ' + esc(s.Prochaine_Action) + '</span>' : ''}
+               </div>
+               ${s.Commentaire ? '<p class="suivi-comment">' + esc(s.Commentaire) + '</p>' : ''}
+             </div>`;
+         }).join('')}
+       </div>`;
+
+  const reasonOptions = '<option value="ALL">Toutes les raisons</option>' +
+    reasons.map((rs) => '<option value="' + esc(rs) + '"' + (state.historyReasonFilter === rs ? ' selected' : '') + '>' + esc(rs) + '</option>').join('');
+
+  return `
+    <div class="toolbar">
+      <input id="history-search-input" type="search" class="search-input" placeholder="Rechercher par enfant, moniteur ou commentaire..." value="${esc(state.historySearchQuery)}">
+      <select id="history-reason-select" class="inline-select" style="padding:10px 12px;border-color:var(--border-strong);">
+        ${reasonOptions}
+      </select>
+    </div>
+    ${listHtml}
+  `;
+}
+
+function bindAlertsEvents() {
+  const root = $('view-container');
+
+  root.querySelectorAll('[data-alert-class]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.alertClassFilter = btn.dataset.alertClass;
+      renderAlertsView();
+    });
+  });
+
+  root.querySelectorAll('[data-alert-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.alertCalcMode = btn.dataset.alertMode;
+      updateAlertsNavBadge();
+      renderAlertsView();
+    });
+  });
+
+  root.querySelectorAll('[data-alert-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.alertsSubTab = btn.dataset.alertSubtab;
+      renderAlertsView();
+    });
+  });
+
+  root.querySelectorAll('[data-alert-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.alertLevelFilter = btn.dataset.alertFilter;
+      renderAlertsView();
+    });
+  });
+
+  const uncontBtn = $('btn-toggle-uncontacted');
+  if (uncontBtn) {
+    uncontBtn.addEventListener('click', () => {
+      state.alertOnlyUncontacted = !state.alertOnlyUncontacted;
+      renderAlertsView();
+    });
+  }
+
+  const searchInp = $('alerts-search-input');
+  if (searchInp) {
+    searchInp.addEventListener('input', (e) => {
+      state.alertSearchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderAlertsView();
+      const restored = $('alerts-search-input');
+      if (restored) {
+        restored.focus();
+        try { restored.setSelectionRange(pos, pos); } catch (err) {}
+      }
+    });
+  }
+
+  const histSearch = $('history-search-input');
+  if (histSearch) {
+    histSearch.addEventListener('input', (e) => {
+      state.historySearchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderAlertsView();
+      const restored = $('history-search-input');
+      if (restored) {
+        restored.focus();
+        try { restored.setSelectionRange(pos, pos); } catch (err) {}
+      }
+    });
+  }
+
+  const reasonSel = $('history-reason-select');
+  if (reasonSel) {
+    reasonSel.addEventListener('change', (e) => {
+      state.historyReasonFilter = e.target.value;
+      renderAlertsView();
+    });
+  }
+
+  root.querySelectorAll('[data-open-suivi]').forEach((btn) => {
+    btn.addEventListener('click', () => openSuiviModal(btn.dataset.openSuivi));
+  });
+
+  root.querySelectorAll('[data-alert-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const child = state.enfants.find((e) => e.ID === btn.dataset.alertEdit);
+      if (child) openChildModal({ child });
+    });
+  });
+}
+
 /* ---------- Navigation & Affichage ---------- */
 
 function enterApp() {
@@ -1058,6 +1850,11 @@ function enterApp() {
   state.selectedClass = isAdmin
     ? (normalizeClasse(state.selectedClass) || '1')
     : String(state.session.classeScope);
+  if (!isAdmin) {
+    state.alertClassFilter = String(state.session.classeScope);
+  } else if (!state.alertClassFilter) {
+    state.alertClassFilter = 'ALL';
+  }
 
   const brandTitle = state.config.nomEcodim || 'ECODIM MINENFANT, Paroisse de Limete';
   $('top-brand-title').textContent = brandTitle;
@@ -1104,10 +1901,11 @@ function updateNavHighlight() {
 }
 
 function renderCurrentView() {
+  updateAlertsNavBadge();
   switch (state.currentView) {
     case 'home': renderHome(); break;
     case 'classes': renderClassesView(); break;
-    case 'alerts': renderSimpleView('Suivi des absences', 'La liste des enfants à contacter après plusieurs absences sera disponible à la prochaine étape.'); break;
+    case 'alerts': renderAlertsView(); break;
     case 'duplicates': renderSimpleView('Gestion des doublons', 'L’outil de détection et de fusion des fiches en double sera disponible à la prochaine étape.'); break;
     case 'reports': renderSimpleView('Bilans & Statistiques', 'Les bilans par culte, par classe et par période seront disponibles prochainement.'); break;
     case 'admin': renderAdminView(); break;
@@ -1144,6 +1942,8 @@ function renderHome() {
   const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
   const enfantsCount = getActiveEnfants(null).length;
   const pSummary = getPresenceMapForDate(state.selectedDate, null);
+  const alertSummary = computeAbsenceRecords(null).stats;
+  const alertCardClass = alertSummary.rouge > 0 ? 'kpi-card-alert' : (alertSummary.orange > 0 ? 'kpi-card-warn' : 'kpi-card-ok');
   const displayName = formatName(state.session.moniteur);
 
   const installBlock = (!isStandalone() && state.deferredInstallPrompt)
@@ -1179,10 +1979,17 @@ function renderHome() {
         <div class="kpi-value">${pSummary.countUnique}</div>
         <div class="kpi-sub">1er culte : ${pSummary.count1} • 2e culte : ${pSummary.count2}</div>
       </div>
+      <div id="kpi-alerts-card" class="kpi-card kpi-card-clickable ${alertCardClass}" role="button" tabindex="0" title="Ouvrir le suivi des absences">
+        <div class="kpi-label">Alertes d’absences</div>
+        <div class="kpi-value">${alertSummary.pendingAlerts}</div>
+        <div class="kpi-sub">${alertSummary.totalAlerts > 0
+          ? alertSummary.rouge + ' rouge • ' + alertSummary.orange + ' orange'
+          : 'Aucune alerte active'}</div>
+      </div>
       <div class="kpi-card">
-        <div class="kpi-label">En attente de synchronisation</div>
+        <div class="kpi-label">Synchronisation</div>
         <div class="kpi-value">${state.outbox.length}</div>
-        <div class="kpi-sub">${state.outbox.length > 0 ? 'Sera envoyé dès connexion' : 'Tout est synchronisé'}</div>
+        <div class="kpi-sub">${state.outbox.length > 0 ? 'En attente d’envoi' : 'Tout est synchronisé'}</div>
       </div>
     </div>
 
@@ -1193,6 +2000,21 @@ function renderHome() {
 
     ${installBlock}
   `;
+
+  const kpiAlertCard = $('kpi-alerts-card');
+  if (kpiAlertCard) {
+    kpiAlertCard.addEventListener('click', () => {
+      state.alertsSubTab = 'contacter';
+      setView('alerts');
+    });
+    kpiAlertCard.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        state.alertsSubTab = 'contacter';
+        setView('alerts');
+      }
+    });
+  }
 
   $('view-container').querySelectorAll('[data-open-class]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -1597,7 +2419,7 @@ function renderAdminView() {
     <div class="card card-centered">
       <h3>Administration</h3>
       <p class="card-subtitle" style="margin-bottom:0;">
-        La gestion des codes PIN, des seuils d’absence, du passage de classe et de l’historique des fusions sera disponible ici prochainement.
+        Les seuils d’alerte actifs sont actuellement configurés à <strong>${getAlertThresholds().orange}</strong> dimanches (Orange) et <strong>${getAlertThresholds().rouge}</strong> dimanches (Rouge). La gestion des codes PIN, des seuils et du passage de classe sera intégrée prochainement.
       </p>
     </div>
 
@@ -1696,9 +2518,26 @@ async function init() {
       $('cf-mark-culte').value = e.target.value;
     }
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('child-modal').classList.contains('hidden')) {
+  $('cf-suivi-btn').addEventListener('click', () => {
+    const cid = $('cf-id').value.trim();
+    if (cid) {
       closeChildModal();
+      openSuiviModal(cid);
+    }
+  });
+
+  // Modale suivi des appels
+  $('suivi-form').addEventListener('submit', handleSuiviFormSubmit);
+  $('suivi-modal-close').addEventListener('click', closeSuiviModal);
+  $('sf-cancel-btn').addEventListener('click', closeSuiviModal);
+  $('suivi-modal').addEventListener('click', (e) => {
+    if (e.target === $('suivi-modal')) closeSuiviModal();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!$('suivi-modal').classList.contains('hidden')) closeSuiviModal();
+      else if (!$('child-modal').classList.contains('hidden')) closeChildModal();
     }
   });
 

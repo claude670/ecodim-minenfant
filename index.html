@@ -97,7 +97,7 @@
       <div class="top-nav-inner">
         <button type="button" class="top-nav-item active" data-view="home">Accueil</button>
         <button type="button" class="top-nav-item" data-view="classes">Classes</button>
-        <button type="button" class="top-nav-item" data-view="alerts">Alertes</button>
+        <button type="button" class="top-nav-item" data-view="alerts">Alertes <span id="nav-alerts-badge-top" class="nav-badge hidden">0</span></button>
         <button type="button" class="top-nav-item" data-view="duplicates">Doublons</button>
         <button type="button" class="top-nav-item" data-view="reports">Bilans</button>
         <button type="button" class="top-nav-item hidden" data-view="admin" data-admin-only="true">Admin</button>
@@ -118,7 +118,7 @@
         <span class="nav-ico">⊞</span><span>Classes</span>
       </button>
       <button type="button" class="bottom-nav-item" data-view="alerts">
-        <span class="nav-ico">◔</span><span>Alertes</span>
+        <span class="nav-ico-wrap"><span class="nav-ico">◔</span><span id="nav-alerts-badge-bot" class="nav-badge nav-badge-bot hidden">0</span></span><span>Alertes</span>
       </button>
       <button type="button" class="bottom-nav-item" data-view="duplicates">
         <span class="nav-ico">⇄</span><span>Doublons</span>
@@ -250,11 +250,86 @@
         <div id="cf-dup-warning" class="alert-box alert-warn hidden"></div>
         <div id="cf-error" class="alert-box alert-error hidden"></div>
 
-        <div class="modal-footer">
-          <button id="cf-cancel-btn" type="button" class="btn btn-outline">Annuler</button>
-          <button id="cf-submit-btn" type="submit" class="btn btn-accent">Enregistrer &amp; Marquer présent</button>
+        <div class="modal-footer modal-footer-split">
+          <button id="cf-suivi-btn" type="button" class="btn btn-outline hidden">Suivi / Appels</button>
+          <div class="modal-footer-actions">
+            <button id="cf-cancel-btn" type="button" class="btn btn-outline">Annuler</button>
+            <button id="cf-submit-btn" type="submit" class="btn btn-accent">Enregistrer &amp; Marquer présent</button>
+          </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ===== MODALE SUIVI DES ABSENCES / APPELS ===== -->
+  <div id="suivi-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="suivi-modal-title">
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="suivi-modal-title">Suivi des absences</h3>
+          <p id="suivi-modal-sub" class="modal-sub"></p>
+        </div>
+        <button id="suivi-modal-close" type="button" class="modal-close" aria-label="Fermer">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="suivi-contact-card" class="contact-card"></div>
+
+        <form id="suivi-form" autocomplete="off">
+          <input id="sf-child-id" type="hidden">
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="sf-date">Date de l’appel *</label>
+              <input id="sf-date" type="date" required>
+            </div>
+            <div class="form-group">
+              <label for="sf-raison">Raison de l’absence *</label>
+              <select id="sf-raison" required>
+                <option value="">Choisir une raison...</option>
+                <option value="Maladie">Maladie</option>
+                <option value="Voyage / Déplacement">Voyage / Déplacement</option>
+                <option value="Empêchement familial">Empêchement familial</option>
+                <option value="École / Examens">École / Examens</option>
+                <option value="Distance / Transport">Distance / Transport</option>
+                <option value="Déménagement">Déménagement</option>
+                <option value="Injoignable / Pas de réponse">Injoignable / Pas de réponse</option>
+                <option value="Mauvais numéro">Mauvais numéro</option>
+                <option value="Autre">Autre</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="sf-action">Prochaine action</label>
+            <select id="sf-action">
+              <option value="Attendu dimanche prochain">Attendu dimanche prochain</option>
+              <option value="À rappeler">À rappeler</option>
+              <option value="Visite pastorale / à domicile">Visite pastorale / à domicile</option>
+              <option value="Enfant en voyage (suivi plus tard)">Enfant en voyage (suivi plus tard)</option>
+              <option value="Vérifier le numéro">Vérifier le numéro</option>
+              <option value="Aucune action requise">Aucune action requise</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="sf-commentaire">Commentaire <span class="opt-label">(optionnel)</span></label>
+            <textarea id="sf-commentaire" rows="3" placeholder="Ex : La maman confirme qu’il sera présent dimanche prochain..."></textarea>
+          </div>
+
+          <div id="sf-error" class="alert-box alert-error hidden"></div>
+
+          <div class="modal-footer">
+            <button id="sf-cancel-btn" type="button" class="btn btn-outline">Fermer</button>
+            <button id="sf-submit-btn" type="submit" class="btn btn-accent">Enregistrer le suivi</button>
+          </div>
+        </form>
+
+        <div class="suivi-history-block">
+          <h4>Historique des appels pour cet enfant</h4>
+          <div id="suivi-child-history"></div>
+        </div>
+      </div>
     </div>
   </div>
 
