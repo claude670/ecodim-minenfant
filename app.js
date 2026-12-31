@@ -1,14 +1,12 @@
 /* ============================================================
  * ECODIM MINENFANT, Paroisse de Limete — ECC 3e CBCA
- * Socle PWA / Thème beige & chocolat (v2.2.0)
- * IndexedDB + Service Worker + Connexion Option B
- * Aucun code PIN n'est stocké en clair dans ce dépôt public.
+ * Application PWA (v2.3.0)
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.2.0';
+const PWA_VERSION = '2.3.0';
 
 const state = {
   db: null,
@@ -38,6 +36,12 @@ function esc(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function formatName(name) {
+  const s = String(name || '').trim();
+  if (!s) return '';
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function classeLabel(c) {
@@ -192,11 +196,17 @@ function updateNetworkUI() {
     el.classList.add(online ? 'pill-online' : 'pill-offline');
     el.innerHTML = '<span class="pill-dot"></span><span>' + (online ? 'En ligne' : 'Hors ligne') + '</span>';
   });
-  const pendingText = state.outbox.length + ' en attente';
+
+  const count = state.outbox.length;
   const pendingEl = $('top-pending-pill');
-  if (pendingEl) pendingEl.textContent = pendingText;
+  if (pendingEl) {
+    pendingEl.textContent = count + ' en attente';
+    pendingEl.classList.toggle('hidden', count === 0);
+  }
   const heroPendingEl = $('hero-pending-pill');
-  if (heroPendingEl) heroPendingEl.textContent = pendingText;
+  if (heroPendingEl) {
+    heroPendingEl.textContent = count > 0 ? count + ' en attente' : 'À jour';
+  }
 }
 
 async function loadLocalState() {
@@ -238,7 +248,7 @@ async function handleLoginSubmit(e) {
   e.preventDefault();
   clearLoginError();
 
-  const moniteur = $('login-moniteur').value.trim();
+  const moniteur = formatName($('login-moniteur').value);
   const pin = $('login-pin').value.trim();
   if (!moniteur) return showLoginError('Veuillez saisir votre prénom.');
   if (!/^\d{4,8}$/.test(pin)) return showLoginError('Le code PIN doit contenir entre 4 et 8 chiffres.');
@@ -284,7 +294,7 @@ async function handleLoginSubmit(e) {
           state.session = offlineSession;
           await dbPut('meta', { key: 'session', value: offlineSession });
           enterApp();
-          showToast('Serveur inaccessible : ouverture en mode hors ligne.');
+          showToast('Ouverture en mode hors ligne.');
           return;
         }
         return showLoginError('Impossible de joindre le serveur. Vérifiez votre connexion internet.');
@@ -316,18 +326,19 @@ async function handleLogout() {
   clearLoginError();
   $('app-screen').classList.add('hidden');
   $('login-screen').classList.remove('hidden');
-  showToast('Déconnecté. Vos données locales restent sauvegardées.');
+  showToast('Déconnecté.');
 }
 
-async function handlePingTest() {
-  const box = $('ping-result');
+async function handleAdminPingTest() {
+  const box = $('admin-ping-result');
+  if (!box) return;
   box.className = 'alert-box alert-info';
-  box.textContent = 'Test en cours...';
+  box.textContent = 'Vérification en cours...';
   box.classList.remove('hidden');
 
   if (!navigator.onLine) {
     box.className = 'alert-box alert-error';
-    box.textContent = 'Appareil hors ligne : impossible de contacter le serveur pour le moment.';
+    box.textContent = 'Appareil hors ligne.';
     return;
   }
 
@@ -337,7 +348,7 @@ async function handlePingTest() {
       state.serverVersion = data.version || null;
       await dbPut('meta', { key: 'serverVersion', value: state.serverVersion });
       box.className = 'alert-box alert-ok';
-      box.textContent = 'Serveur OK — ' + data.app + ' v' + data.version +
+      box.textContent = 'Serveur opérationnel (v' + data.version + ')' +
         ' • Enfants : ' + (data.counts ? data.counts.Enfants : 0) +
         ' • Présences : ' + (data.counts ? data.counts.Presences : 0);
     } else {
@@ -350,7 +361,7 @@ async function handlePingTest() {
   }
 }
 
-/* ---------- Synchronisation lecture ---------- */
+/* ---------- Synchronisation ---------- */
 
 async function syncFromServer(silent) {
   if (!state.session || state.syncing) return;
@@ -364,13 +375,15 @@ async function syncFromServer(silent) {
   if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = '↻ ...'; }
 
   try {
-    apiPing().then((p) => {
-      if (p && p.ok && p.version) {
-        state.serverVersion = p.version;
-        dbPut('meta', { key: 'serverVersion', value: p.version });
-        if (state.currentView === 'home') renderHome();
-      }
-    }).catch(() => {});
+    if (state.session.role === 'RESPONSABLE') {
+      apiPing().then((p) => {
+        if (p && p.ok && p.version) {
+          state.serverVersion = p.version;
+          dbPut('meta', { key: 'serverVersion', value: p.version });
+          if (state.currentView === 'admin') renderAdminView();
+        }
+      }).catch(() => {});
+    }
 
     const res = await apiPost({
       action: 'getData',
@@ -403,7 +416,7 @@ async function syncFromServer(silent) {
     if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
     if (res.journalFusions) await dbReplaceAll('fusions', res.journalFusions);
 
-    if (!silent) showToast('Synchronisé avec ECODIM_APP_V2 !');
+    if (!silent) showToast('Données synchronisées.');
     renderCurrentView();
   } catch (err) {
     if (!silent) showToast('Connexion lente ou coupée : données locales conservées.');
@@ -424,10 +437,8 @@ function enterApp() {
   $('top-brand-title').textContent = brandTitle;
   document.title = brandTitle;
   $('top-brand-sub').textContent = isAdmin
-    ? 'ECC 3ᵉ CBCA • Responsable (Toutes classes)'
+    ? 'ECC 3ᵉ CBCA • Responsable'
     : 'ECC 3ᵉ CBCA • ' + classeLabel(state.session.classeScope);
-
-  if ($('top-pwa-ver')) $('top-pwa-ver').textContent = 'v' + PWA_VERSION;
 
   document.querySelectorAll('[data-admin-only="true"]').forEach((el) => {
     el.classList.toggle('hidden', !isAdmin);
@@ -458,11 +469,11 @@ function updateNavHighlight() {
 function renderCurrentView() {
   switch (state.currentView) {
     case 'home': renderHome(); break;
-    case 'classes': renderClassesPreview(); break;
-    case 'alerts': renderPreview('Alertes d’absence', 'Étape 5', 'Suivi automatique des absences (Orange = ' + state.config.seuilOrange + ' dimanches, Rouge = ' + state.config.seuilRouge + '+ dimanches), boutons Appeler / WhatsApp pré-rempli et journal des motifs.'); break;
-    case 'duplicates': renderPreview('Fusion des doublons', 'Étape 5', 'Outil ouvert à TOUS les moniteurs pour détecter et fusionner deux fiches identiques sans perdre les présences. Chaque fusion reste traçable et annulable en 1 clic par le Responsable.'); break;
-    case 'reports': renderPreview('Bilans & Graphiques', 'Étape 6', 'Comparatif 1er vs 2e culte (dimanche / mois / année), courbe d’évolution annuelle, répartition Filles / Garçons, quartiers, anniversaires et exports Excel / PDF imprimable.'); break;
-    case 'admin': renderPreview('Administration & Paramètres', 'Étape 6', 'Réservé au Responsable : modification des 6 codes PIN (Option B), nom affiché de l’ECODIM, seuils d’alerte, passage de classe groupé de fin d’année, archivage/restauration et annulation des fusions.'); break;
+    case 'classes': renderClassesView(); break;
+    case 'alerts': renderSimpleView('Suivi des absences', 'La liste des enfants à contacter après plusieurs absences sera disponible prochainement.'); break;
+    case 'duplicates': renderSimpleView('Gestion des doublons', 'L’outil de vérification et de fusion des fiches en double sera disponible prochainement.'); break;
+    case 'reports': renderSimpleView('Bilans & Statistiques', 'Les bilans par culte, par classe et par période seront disponibles prochainement.'); break;
+    case 'admin': renderAdminView(); break;
     default: renderHome();
   }
 }
@@ -479,19 +490,9 @@ function getScopedPresences() {
   return active.filter((p) => String(p.Classe_Reelle) === String(state.session.classeScope));
 }
 
-function renderHome() {
-  const isAdmin = state.session.role === 'RESPONSABLE';
-  const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
-  const enfantsCount = getScopedEnfants().length;
-  const presencesCount = getScopedPresences().length;
-
-  const installBlock = isStandalone()
-    ? '<div class="install-box">Application déjà installée sur cet appareil (mode plein écran).</div>'
-    : (state.deferredInstallPrompt
-        ? '<div class="install-box">Installez <strong>ECODIM</strong> sur votre écran d’accueil pour l’ouvrir comme une vraie application, même sans internet.<br><button id="btn-install-pwa" type="button" class="btn btn-accent btn-sm" style="margin-top:8px;">Installer l’application</button></div>'
-        : '<div class="install-box"><strong>Installer sur téléphone :</strong><br>• <strong>Android (Chrome) :</strong> menu <strong>⋮</strong> → <strong>Installer l’application</strong> ou <strong>Ajouter à l’écran d’accueil</strong>.<br>• <strong>iPhone (Safari) :</strong> bouton <strong>Partager</strong> → <strong>Sur l’écran d’accueil</strong>.</div>');
-
-  const classCards = classesToShow.map((c) => {
+function buildClassCardsHtml(classesToShow) {
+  const singleClass = classesToShow.length === 1 ? ' single-class' : '';
+  const items = classesToShow.map((c) => {
     const nb = state.enfants.filter((e) => String(e.Classe) === c && e.Statut === 'Actif').length;
     return `
       <div class="class-card">
@@ -502,10 +503,26 @@ function renderHome() {
         <div class="chip-row">
           <span class="chip">1er culte</span>
           <span class="chip">2e culte</span>
-          <span class="chip chip-gen">Générale (noms inclus)</span>
+          <span class="chip chip-gen">Générale</span>
         </div>
       </div>`;
   }).join('');
+  return `<div class="class-grid${singleClass}">${items}</div>`;
+}
+
+function renderHome() {
+  const isAdmin = state.session.role === 'RESPONSABLE';
+  const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
+  const enfantsCount = getScopedEnfants().length;
+  const presencesCount = getScopedPresences().length;
+  const displayName = formatName(state.session.moniteur);
+
+  const installBlock = (!isStandalone() && state.deferredInstallPrompt)
+    ? `<div class="install-banner">
+         <span>Installer <strong>ECODIM</strong> sur votre écran d’accueil pour un accès rapide.</span>
+         <button id="btn-install-pwa" type="button" class="btn btn-accent btn-sm">Installer</button>
+       </div>`
+    : '';
 
   $('view-container').innerHTML = `
     <div class="hero-card">
@@ -513,12 +530,12 @@ function renderHome() {
       <div class="hero-overlay" aria-hidden="true"></div>
       <div class="hero-content">
         <div>
-          <h2>Bienvenue, ${esc(state.session.moniteur)}</h2>
+          <h2>Bienvenue, ${esc(displayName)}</h2>
           <p>${isAdmin
-            ? 'Responsable • Toutes les classes (1re à 5e)'
+            ? 'Toutes les classes • Dimanche en cours'
             : esc(classeLabel(state.session.classeScope)) + ' • Dimanche en cours'}</p>
         </div>
-        <span id="hero-pending-pill" class="pill pill-hero">${state.outbox.length} en attente</span>
+        <span id="hero-pending-pill" class="pill pill-hero">${state.outbox.length > 0 ? state.outbox.length + ' en attente' : 'À jour'}</span>
       </div>
     </div>
 
@@ -537,38 +554,12 @@ function renderHome() {
       </div>
     </div>
 
-    <div class="card">
-      <h3>État de la connexion</h3>
-      <div class="status-list">
-        <div class="status-row">
-          <span>Version interface PWA</span>
-          <strong>v${esc(PWA_VERSION)}</strong>
-        </div>
-        <div class="status-row">
-          <span>Version serveur</span>
-          <strong>${state.serverVersion ? 'v' + esc(state.serverVersion) : 'Local'}</strong>
-        </div>
-        <div class="status-row">
-          <span>Mode hors ligne (Service Worker)</span>
-          <strong style="color:${state.swActive ? '#3D5A3E' : '#8A5A1E'};">${state.swActive ? 'Actif' : 'Initialisation...'}</strong>
-        </div>
-        <div class="status-row">
-          <span>Base locale (IndexedDB)</span>
-          <strong style="color:#3D5A3E;">Prête</strong>
-        </div>
-        <div class="status-row">
-          <span>Dernière synchronisation</span>
-          <strong>${esc(formatDateTime(state.lastSync))}</strong>
-        </div>
-      </div>
-      ${installBlock}
+    <div class="card card-centered">
+      <h3>${isAdmin ? 'Les 5 classes' : 'Votre classe déverrouillée'}</h3>
+      ${buildClassCardsHtml(classesToShow)}
     </div>
 
-    <div class="card">
-      <h3>${isAdmin ? 'Les 5 classes accessibles' : 'Votre classe déverrouillée (Option B)'}</h3>
-      <div class="class-grid">${classCards}</div>
-      ${isAdmin ? '' : '<p style="margin:12px 0 0;font-size:0.82rem;color:#6E5443;">Les autres classes sont protégées par leurs propres codes PIN. La fusion des doublons reste ouverte à tous les moniteurs (disponible à l’Étape 5).</p>'}
-    </div>
+    ${installBlock}
   `;
 
   const installBtn = $('btn-install-pwa');
@@ -582,41 +573,72 @@ function renderHome() {
   }
 }
 
-function renderClassesPreview() {
+function renderClassesView() {
   const isAdmin = state.session.role === 'RESPONSABLE';
   const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
   $('view-container').innerHTML = `
-    <div class="card">
-      <span class="sprint-badge">Prévu à l’Étape 3</span>
-      <h3 style="margin-top:10px;">Inscription, Présences &amp; Classes générales</h3>
-      <p style="font-size:0.9rem;color:#6E5443;line-height:1.55;margin:0 0 14px;">
-        Chaque classe affichera les 3 onglets <strong>1er culte</strong> | <strong>2e culte</strong> | <strong>Générale</strong>
-        avec les noms complets des enfants, les badges <strong>1er</strong>, <strong>2e</strong> ou <strong>1er &amp; 2e</strong>,
-        ainsi que le bouton <strong>+ Enregistrer &amp; Marquer présent</strong> (avec date de naissance optionnelle).
+    <div class="card card-centered">
+      <h3>${isAdmin ? 'Les 5 classes' : 'Votre classe déverrouillée'}</h3>
+      <p class="card-subtitle">
+        La liste des enfants, l’inscription rapide et l’appel par culte (1er culte, 2e culte et Générale) seront disponibles ici prochainement.
       </p>
-      <div class="class-grid">
-        ${classesToShow.map((c) => `
-          <div class="class-card">
-            <div class="class-card-title">${esc(classeLabel(c))}</div>
-            <div class="chip-row" style="margin-top:8px;">
-              <span class="chip">1er culte</span>
-              <span class="chip">2e culte</span>
-              <span class="chip chip-gen">Générale</span>
-            </div>
-          </div>`).join('')}
-      </div>
+      ${buildClassCardsHtml(classesToShow)}
     </div>
   `;
 }
 
-function renderPreview(title, step, description) {
+function renderSimpleView(title, description) {
   $('view-container').innerHTML = `
-    <div class="card">
-      <span class="sprint-badge">Prévu à l’${esc(step)}</span>
-      <h3 style="margin-top:10px;">${esc(title)}</h3>
-      <p style="font-size:0.92rem;color:#6E5443;line-height:1.55;margin:0;">${esc(description)}</p>
+    <div class="card card-centered">
+      <h3>${esc(title)}</h3>
+      <p class="card-subtitle" style="margin-bottom:0;">${esc(description)}</p>
     </div>
   `;
+}
+
+function renderAdminView() {
+  if (!state.session || state.session.role !== 'RESPONSABLE') {
+    return renderHome();
+  }
+  $('view-container').innerHTML = `
+    <div class="card card-centered">
+      <h3>Administration</h3>
+      <p class="card-subtitle" style="margin-bottom:0;">
+        La gestion des codes PIN, des seuils d’absence, du passage de classe et de l’historique des fusions sera disponible ici prochainement.
+      </p>
+    </div>
+
+    <div class="card">
+      <h3>État du système</h3>
+      <div class="status-list">
+        <div class="status-row">
+          <span>Version application</span>
+          <strong>v${esc(PWA_VERSION)}</strong>
+        </div>
+        <div class="status-row">
+          <span>Version serveur</span>
+          <strong>${state.serverVersion ? 'v' + esc(state.serverVersion) : 'Non vérifiée'}</strong>
+        </div>
+        <div class="status-row">
+          <span>Mode hors ligne</span>
+          <strong style="color:${state.swActive ? '#3D5A3E' : '#8A5A1E'};">${state.swActive ? 'Actif' : 'Initialisation...'}</strong>
+        </div>
+        <div class="status-row">
+          <span>Dernière synchronisation</span>
+          <strong>${esc(formatDateTime(state.lastSync))}</strong>
+        </div>
+      </div>
+      <div style="margin-top:14px;">
+        <button id="admin-ping-btn" type="button" class="btn btn-outline btn-sm">Tester la connexion au serveur</button>
+        <div id="admin-ping-result" class="alert-box hidden"></div>
+      </div>
+    </div>
+  `;
+
+  const pingBtn = $('admin-ping-btn');
+  if (pingBtn) {
+    pingBtn.addEventListener('click', handleAdminPingTest);
+  }
 }
 
 /* ---------- Initialisation ---------- */
@@ -629,7 +651,7 @@ async function registerSW() {
     if (reg.waiting || reg.installing) {
       navigator.serviceWorker.ready.then(() => {
         state.swActive = true;
-        if (state.session && state.currentView === 'home') renderHome();
+        if (state.session && state.currentView === 'admin') renderAdminView();
       });
     }
   } catch (err) {
@@ -642,8 +664,6 @@ async function init() {
   await loadLocalState();
   await registerSW();
 
-  if ($('login-pwa-ver')) $('login-pwa-ver').textContent = 'v' + PWA_VERSION;
-
   $('login-form').addEventListener('submit', handleLoginSubmit);
   $('toggle-pin-btn').addEventListener('click', () => {
     const inp = $('login-pin');
@@ -651,7 +671,6 @@ async function init() {
     inp.type = isPwd ? 'text' : 'password';
     $('toggle-pin-btn').textContent = isPwd ? 'Cacher' : 'Voir';
   });
-  $('ping-test-btn').addEventListener('click', handlePingTest);
   $('btn-logout').addEventListener('click', handleLogout);
   $('btn-sync').addEventListener('click', () => syncFromServer(false));
 
@@ -670,7 +689,7 @@ async function init() {
   });
   window.addEventListener('offline', () => {
     updateNetworkUI();
-    showToast('Mode hors ligne activé : l’application reste utilisable.');
+    showToast('Mode hors ligne activé.');
   });
 
   window.addEventListener('beforeinstallprompt', (e) => {

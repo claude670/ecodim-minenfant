@@ -15,7 +15,7 @@
 </head>
 <body>
 
-  <!-- ===== ÉCRAN DE CONNEXION (OPTION B) ===== -->
+  <!-- ===== ÉCRAN DE CONNEXION ===== -->
   <section id="login-screen" class="login-screen">
     <div class="login-bg" aria-hidden="true"></div>
     <div class="login-veil" aria-hidden="true"></div>
@@ -23,13 +23,12 @@
     <header class="login-topbar">
       <div class="topbar-left">
         <img src="./icon.svg" alt="ECC CBCA" class="topbar-logo">
-        <span class="login-topbar-text">ECODIM MINENFANT, Paroisse de Limete • ECC 3ᵉ CBCA</span>
+        <span class="login-topbar-text">ECODIM MINENFANT • Paroisse de Limete</span>
       </div>
       <div class="topbar-right">
         <span id="login-net-pill" class="pill pill-online">
           <span class="pill-dot"></span><span>En ligne</span>
         </span>
-        <span class="topbar-ver" id="login-pwa-ver">v2.2.0</span>
       </div>
     </header>
 
@@ -46,12 +45,12 @@
 
         <form id="login-form" autocomplete="off">
           <div class="form-group">
-            <label for="login-moniteur">Votre prénom (pour tracer les appels)</label>
+            <label for="login-moniteur">Votre prénom</label>
             <input id="login-moniteur" type="text" placeholder="Ex : David, Grâce..." required>
           </div>
 
           <div class="form-group">
-            <label for="login-pin">Code PIN de votre classe ou Responsable</label>
+            <label for="login-pin">Code PIN</label>
             <div class="pin-wrap">
               <input id="login-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" placeholder="••••" required>
               <button id="toggle-pin-btn" type="button" class="pin-toggle">Voir</button>
@@ -62,14 +61,8 @@
           <div id="login-error" class="alert-box alert-error hidden"></div>
         </form>
 
-        <div class="login-diag">
-          <button id="ping-test-btn" type="button" class="link-btn">Tester la connexion au serveur</button>
-          <div id="ping-result" class="alert-box hidden"></div>
-        </div>
-
         <p class="login-hint">
-          La première connexion nécessite internet.<br>
-          Ensuite, l’application s’ouvre même en mode avion.
+          Accessible hors connexion après la première ouverture.
         </p>
       </div>
     </div>
@@ -94,10 +87,9 @@
         <span id="top-net-pill" class="pill pill-online">
           <span class="pill-dot"></span><span>En ligne</span>
         </span>
-        <span id="top-pending-pill" class="pill pill-neutral-top">0 en attente</span>
+        <span id="top-pending-pill" class="pill pill-neutral-top hidden">0 en attente</span>
         <button id="btn-sync" type="button" class="icon-btn" title="Synchroniser">↻ Sync</button>
         <button id="btn-logout" type="button" class="icon-btn" title="Se déconnecter">Sortir</button>
-        <span id="top-pwa-ver" class="topbar-ver">v2.2.0</span>
       </div>
     </header>
 
