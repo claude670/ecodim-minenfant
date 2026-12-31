@@ -1,0 +1,26 @@
+{
+  "name": "ECODIM — ECC 3e CBCA",
+  "short_name": "ECODIM",
+  "description": "Gestion des enfants, présences, alertes d'absence et bilans de l'École de Dimanche (ECC 3e CBCA), avec ou sans internet.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0067A5",
+  "theme_color": "#0067A5",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
