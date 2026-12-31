@@ -296,11 +296,13 @@ html, body {
 }
 
 .topbar-title {
-  font-size: 0.98rem;
+  font-size: 0.96rem;
   font-weight: 800;
-  white-space: nowrap;
+  line-height: 1.18;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .topbar-sub {
@@ -596,6 +598,8 @@ html, body {
   .class-grid { grid-template-columns: repeat(3, 1fr); }
 }
 
-@media (max-width: 430px) {
+@media (max-width: 560px) {
+  .topbar-title { font-size: 0.84rem; }
+  .topbar-sub { font-size: 0.7rem; }
   #top-pending-pill { display: none; }
 }

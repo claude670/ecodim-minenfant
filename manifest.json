@@ -1,7 +1,7 @@
 {
-  "name": "ECODIM — ECC 3e CBCA",
+  "name": "ECODIM MINENFANT, Paroisse de Limete",
   "short_name": "ECODIM",
-  "description": "Gestion des enfants, présences, alertes d'absence et bilans de l'École de Dimanche (ECC 3e CBCA), avec ou sans internet.",
+  "description": "Gestion des enfants, présences, alertes d'absence et bilans — ECODIM MINENFANT, Paroisse de Limete (ECC 3e CBCA), avec ou sans internet.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

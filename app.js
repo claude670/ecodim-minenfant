@@ -7,13 +7,13 @@
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.0.0';
+const PWA_VERSION = '2.1.0';
 
 const state = {
   db: null,
   session: null,
   lastAccount: null,
-  config: { nomEcodim: 'ECODIM — ECC 3ᵉ CBCA', seuilOrange: 2, seuilRouge: 3 },
+  config: { nomEcodim: 'ECODIM MINENFANT, Paroisse de Limete', seuilOrange: 2, seuilRouge: 3 },
   enfants: [],
   presences: [],
   suivis: [],
@@ -418,7 +418,9 @@ function enterApp() {
   $('app-screen').classList.remove('hidden');
 
   const isAdmin = state.session.role === 'RESPONSABLE';
-  $('top-brand-title').textContent = state.config.nomEcodim || 'ECODIM — ECC 3ᵉ CBCA';
+  const brandTitle = state.config.nomEcodim || 'ECODIM MINENFANT, Paroisse de Limete';
+  $('top-brand-title').textContent = brandTitle;
+  document.title = brandTitle;
   $('top-brand-sub').textContent = isAdmin
     ? 'ECC 3ᵉ CBCA • Responsable (Toutes classes)'
     : 'ECC 3ᵉ CBCA • ' + classeLabel(state.session.classeScope);
