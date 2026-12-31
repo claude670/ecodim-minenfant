@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0067A5">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ECODIM">
+  <title>ECODIM — ECC 3e CBCA</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+  <!-- ===== ÉCRAN DE CONNEXION (OPTION B) ===== -->
+  <section id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="./icon.svg" alt="Logo ECODIM — ECC 3e CBCA" class="login-logo">
+        <h1>ECODIM</h1>
+        <p>École de Dimanche — 1er &amp; 2e culte</p>
+        <span class="login-church-tag">ECC • 3ᵉ CBCA</span>
+      </div>
+
+      <div class="login-status-row">
+        <span id="login-net-pill" class="pill pill-online">
+          <span class="pill-dot"></span><span>En ligne</span>
+        </span>
+      </div>
+
+      <form id="login-form" autocomplete="off">
+        <div class="form-group">
+          <label for="login-moniteur">Votre prénom (pour tracer les appels)</label>
+          <input id="login-moniteur" type="text" placeholder="Ex : David, Grâce..." required>
+        </div>
+
+        <div class="form-group">
+          <label for="login-pin">Code PIN de votre classe ou Responsable</label>
+          <div class="pin-wrap">
+            <input id="login-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" placeholder="••••" required>
+            <button id="toggle-pin-btn" type="button" class="pin-toggle">Voir</button>
+          </div>
+        </div>
+
+        <button id="login-btn" type="submit" class="btn btn-primary">Se connecter</button>
+        <div id="login-error" class="alert-box alert-error hidden"></div>
+      </form>
+
+      <p class="login-hint">
+        La première connexion nécessite internet.<br>
+        Ensuite, l’application s’ouvre même en mode avion.
+      </p>
+
+      <div class="login-diag">
+        <button id="ping-test-btn" type="button" class="link-btn">Tester la connexion au serveur</button>
+        <div id="ping-result" class="alert-box hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== APPLICATION PRINCIPALE ===== -->
+  <section id="app-screen" class="app-screen hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <img src="./icon.svg" alt="ECODIM" class="topbar-logo">
+        <div style="min-width:0;">
+          <div id="top-brand-title" class="topbar-title">ECODIM — ECC 3ᵉ CBCA</div>
+          <div id="top-brand-sub" class="topbar-sub">Chargement...</div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span id="top-net-pill" class="pill pill-online">
+          <span class="pill-dot"></span><span>En ligne</span>
+        </span>
+        <span id="top-pending-pill" class="pill pill-neutral">0 en attente</span>
+        <button id="btn-sync" type="button" class="icon-btn" title="Synchroniser">↻ Sync</button>
+        <button id="btn-logout" type="button" class="icon-btn" title="Se déconnecter">Sortir</button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <aside id="sidebar-nav" class="sidebar" aria-label="Navigation principale">
+        <button type="button" class="nav-item active" data-view="home">🏠 Accueil</button>
+        <button type="button" class="nav-item" data-view="classes">👥 Classes</button>
+        <button type="button" class="nav-item" data-view="alerts">🔔 Alertes</button>
+        <button type="button" class="nav-item" data-view="duplicates">🧩 Doublons</button>
+        <button type="button" class="nav-item" data-view="reports">📊 Bilans</button>
+        <button type="button" class="nav-item hidden" data-view="admin" data-admin-only="true">⚙️ Admin</button>
+      </aside>
+
+      <main id="view-container" class="main-content"></main>
+    </div>
+
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Navigation mobile">
+      <button type="button" class="bottom-nav-item active" data-view="home">
+        <span class="nav-ico">🏠</span><span>Accueil</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-view="classes">
+        <span class="nav-ico">👥</span><span>Classes</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-view="alerts">
+        <span class="nav-ico">🔔</span><span>Alertes</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-view="duplicates">
+        <span class="nav-ico">🧩</span><span>Doublons</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-view="reports">
+        <span class="nav-ico">📊</span><span>Bilans</span>
+      </button>
+      <button type="button" class="bottom-nav-item hidden" data-view="admin" data-admin-only="true">
+        <span class="nav-ico">⚙️</span><span>Admin</span>
+      </button>
+    </nav>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
