@@ -385,6 +385,7 @@ html, body {
   color: #FCF9F4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1810,6 +1811,7 @@ html, body {
     font-size: 0.86rem;
     line-height: 1.18;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
   .topbar-sub {
     font-size: 0.69rem;
@@ -2188,3 +2190,359 @@ html, body {
   .bottom-nav-item { font-size: 0.59rem; }
 }
 
+
+/* ====== MODULE DOUBLONS & FUSIONS (ÉTAPE 5 — v2.6.0) ====== */
+.nav-badge-warn {
+  background: var(--warn);
+  color: #FCF9F4;
+}
+
+.dup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.dup-header h2 {
+  margin: 0 0 4px;
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  color: var(--choco-dark);
+}
+
+.dup-sub {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.dup-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.dup-search-row .search-input {
+  flex: 1 1 220px;
+}
+
+.dup-pair-list,
+.fusion-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.dup-card,
+.fusion-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+
+.dup-card-head,
+.fusion-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.dup-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.dup-score-high {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid #DFB5AE;
+}
+
+.dup-score-mid {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+
+.dup-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dup-reason-tag {
+  font-size: 0.73rem;
+  background: var(--bg-soft);
+  color: var(--taupe);
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.dup-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+
+.dup-side {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.dup-side-name {
+  font-weight: 700;
+  font-size: 0.94rem;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.dup-side-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.dup-card-actions,
+.fusion-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dup-manual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.dup-picker-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+
+.dup-picker-box h4 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  color: var(--choco-dark);
+}
+
+.dup-picker-list {
+  max-height: 250px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.dup-picker-item {
+  text-align: left;
+  width: 100%;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dup-picker-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-soft);
+}
+
+.dup-picker-item.selected {
+  border-color: var(--choco);
+  background: var(--warn-bg);
+  box-shadow: inset 0 0 0 1px var(--choco);
+}
+
+.dup-picker-item-name {
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+
+.dup-picker-item-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.dup-manual-footer {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Modale de fusion champ par champ */
+.merge-keep-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.merge-keep-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  cursor: pointer;
+}
+
+.merge-keep-card.is-keep {
+  border-color: var(--choco);
+  background: var(--warn-bg);
+}
+
+.merge-keep-badge {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  margin-bottom: 4px;
+  background: var(--choco);
+  color: #FCF9F4;
+}
+
+.merge-keep-card:not(.is-keep) .merge-keep-badge {
+  background: var(--bg-soft);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.merge-stats-box {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  margin-bottom: 14px;
+}
+
+.merge-fields-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.merge-field-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-alt);
+}
+
+.merge-field-row.has-diff {
+  border-color: var(--warn-border);
+  background: #FCF7EE;
+}
+
+.merge-field-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--choco-dark);
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.merge-field-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.merge-choice-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.81rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.merge-field-input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-family: inherit;
+}
+
+.fusion-status-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.fusion-status-actif {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.fusion-status-annule {
+  background: var(--bg-soft);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 720px) {
+  .dup-compare-grid,
+  .dup-manual-grid,
+  .merge-keep-grid,
+  .merge-field-choices {
+    grid-template-columns: 1fr;
+  }
+  .dup-card-actions .btn,
+  .fusion-card-actions .btn,
+  .dup-manual-footer .btn {
+    width: 100%;
+  }
+}

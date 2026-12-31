@@ -1,13 +1,13 @@
 /* ============================================================
  * ECODIM, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 4 (v2.5.1)
- * Inscription, Présences, Alertes d’absences & Suivi des appels
+ * Application PWA — Étape 5 (v2.6.0)
+ * Inscription, Présences, Alertes, Suivi & Fusion des Doublons
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.5.1';
+const PWA_VERSION = '2.6.0';
 
 const state = {
   db: null,
@@ -41,7 +41,17 @@ const state = {
   alertCalcMode: 'pointes',      // 'pointes' | 'calendrier'
   alertSearchQuery: '',
   historySearchQuery: '',
-  historyReasonFilter: 'ALL'
+  historyReasonFilter: 'ALL',
+  // État de l'onglet Doublons (Étape 5)
+  fusions: [],
+  ignoredDupPairs: {},
+  dupSubTab: 'auto',             // 'auto' | 'manual' | 'journal'
+  dupSearchQuery: '',
+  dupManualSearchA: '',
+  dupManualSearchB: '',
+  dupManualA: '',
+  dupManualB: '',
+  mergeDraft: null
 };
 
 /* ---------- Utilitaires ---------- */
@@ -431,18 +441,21 @@ function updateNetworkUI() {
     heroPendingEl.textContent = count > 0 ? count + ' en attente' : 'À jour';
   }
   updateAlertsNavBadge();
+  updateDuplicatesNavBadge();
 }
 
 async function loadLocalState() {
-  const [sessRec, lastRec, cfgRec, syncRec, verRec, enfants, presences, suivis, outbox] = await Promise.all([
+  const [sessRec, lastRec, cfgRec, syncRec, verRec, ignRec, enfants, presences, suivis, fusions, outbox] = await Promise.all([
     dbGet('meta', 'session'),
     dbGet('meta', 'lastAccount'),
     dbGet('meta', 'config'),
     dbGet('meta', 'lastSync'),
     dbGet('meta', 'serverVersion'),
+    dbGet('meta', 'ignoredDupPairs'),
     dbGetAll('enfants'),
     dbGetAll('presences'),
     dbGetAll('suivis'),
+    dbGetAll('fusions'),
     dbGetAll('outbox')
   ]);
   state.session = sessRec ? sessRec.value : null;
@@ -455,9 +468,11 @@ async function loadLocalState() {
   }
   state.lastSync = syncRec ? syncRec.value : null;
   state.serverVersion = verRec ? verRec.value : null;
+  state.ignoredDupPairs = (ignRec && ignRec.value && typeof ignRec.value === 'object') ? ignRec.value : {};
   state.enfants = enfants.map(sanitizeEnfant);
   state.presences = presences.map(sanitizePresence);
   state.suivis = (suivis || []).map(sanitizeSuivi);
+  state.fusions = (fusions || []).map(sanitizeFusion);
   state.outbox = outbox.sort((a, b) => (a.seq || 0) - (b.seq || 0));
 }
 
@@ -635,7 +650,10 @@ async function syncAll(silent) {
           dbPut('meta', { key: 'lastSync', value: state.lastSync })
         ]);
         if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
-        if (res.journalFusions) await dbReplaceAll('fusions', res.journalFusions);
+        if (Array.isArray(res.journalFusions)) {
+          state.fusions = res.journalFusions.map(sanitizeFusion);
+          await dbReplaceAll('fusions', state.fusions);
+        }
       }
 
       if (!silent) {
@@ -746,7 +764,7 @@ async function handleLogout() {
     $('login-moniteur').value = state.lastAccount.moniteur;
   }
   clearLoginError();
-  ['nav-alerts-badge-top', 'nav-alerts-badge-bot'].forEach((id) => {
+  ['nav-alerts-badge-top', 'nav-alerts-badge-bot', 'nav-dups-badge-top', 'nav-dups-badge-bot'].forEach((id) => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -1916,11 +1934,12 @@ function updateNavHighlight() {
 
 function renderCurrentView() {
   updateAlertsNavBadge();
+  updateDuplicatesNavBadge();
   switch (state.currentView) {
     case 'home': renderHome(); break;
     case 'classes': renderClassesView(); break;
     case 'alerts': renderAlertsView(); break;
-    case 'duplicates': renderSimpleView('Gestion des doublons', 'L’outil de détection et de fusion des fiches en double sera disponible à la prochaine étape.'); break;
+    case 'duplicates': renderDuplicatesView(); break;
     case 'reports': renderSimpleView('Bilans & Statistiques', 'Les bilans par culte, par classe et par période seront disponibles prochainement.'); break;
     case 'admin': renderAdminView(); break;
     default: renderHome();
@@ -2476,6 +2495,764 @@ function renderAdminView() {
   if (syncBtn) syncBtn.addEventListener('click', () => syncAll(false));
 }
 
+/* ---------- Module Doublons & Fusions (Étape 5) ---------- */
+
+const MERGE_FIELDS_META = [
+  { key: 'Nom', label: 'Nom', type: 'text' },
+  { key: 'Postnom', label: 'Postnom', type: 'text' },
+  { key: 'Prenom', label: 'Prénom', type: 'text' },
+  { key: 'Sexe', label: 'Sexe', type: 'select', options: [{ v: 'F', l: 'Fille (F)' }, { v: 'M', l: 'Garçon (M)' }] },
+  { key: 'Classe', label: 'Classe', type: 'select', options: [
+    { v: '1', l: '1re Classe' }, { v: '2', l: '2e Classe' }, { v: '3', l: '3e Classe' },
+    { v: '4', l: '4e Classe' }, { v: '5', l: '5e Classe' }
+  ] },
+  { key: 'Culte_Habituel', label: 'Culte habituel', type: 'select', options: [
+    { v: '1er culte', l: '1er culte' }, { v: '2e culte', l: '2e culte' }
+  ] },
+  { key: 'Date_Naissance', label: 'Date de naissance', type: 'date' },
+  { key: 'Annee_Naissance', label: 'Année de naissance', type: 'text' },
+  { key: 'Noms_Tuteur', label: 'Parent / Tuteur', type: 'text' },
+  { key: 'Tel_Tuteur', label: 'Tél. parent / tuteur', type: 'tel' },
+  { key: 'Tel_Enfant', label: 'Tél. enfant', type: 'tel' },
+  { key: 'Quartier', label: 'Quartier', type: 'text' },
+  { key: 'Adresse', label: 'Adresse', type: 'text' },
+  { key: 'Famille', label: 'Famille / Fratrie', type: 'text' }
+];
+
+function sanitizeFusion(raw) {
+  const f = Object.assign({}, raw);
+  f.Fusion_ID = String(f.Fusion_ID || '').trim();
+  f.Date_Fusion = String(f.Date_Fusion || '').trim();
+  f.Moniteur = String(f.Moniteur || '').trim();
+  f.ID_Conserve = String(f.ID_Conserve || '').trim();
+  f.ID_Fusionne = String(f.ID_Fusionne || '').trim();
+  f.Statut = String(f.Statut || 'ACTIF').trim().toUpperCase();
+  f.Annule_Le = String(f.Annule_Le || '').trim();
+  f.Annule_Par = String(f.Annule_Par || '').trim();
+  return f;
+}
+
+function getAllActiveEnfants() {
+  return state.enfants
+    .filter((e) => e.Statut !== 'FUSIONNE' && e.Statut !== 'Archive' && e.Statut !== 'Supprime')
+    .sort((a, b) => fullName(a).localeCompare(fullName(b), 'fr', { sensitivity: 'base' }));
+}
+
+function dupPairKey(idA, idB) {
+  return [String(idA || ''), String(idB || '')].sort().join('__');
+}
+
+function extractPhoneTail(raw) {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length < 8) return '';
+  return digits.slice(-9);
+}
+
+function levenshteinDist(a, b) {
+  if (a === b) return 0;
+  if (!a) return b.length;
+  if (!b) return a.length;
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function strSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0) return 0;
+  return Math.max(0, 1 - levenshteinDist(a, b) / maxLen);
+}
+
+function nameTokens(e) {
+  const raw = [e.Nom, e.Postnom, e.Prenom].map(normalizeText).join(' ');
+  return raw.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+}
+
+function detectDuplicatePairs() {
+  const list = getAllActiveEnfants();
+  const pairs = [];
+  const meta = list.map((e) => ({
+    e,
+    full: normalizeText([e.Nom, e.Postnom, e.Prenom].filter(Boolean).join(' ')),
+    nom: normalizeText(e.Nom),
+    prenom: normalizeText(e.Prenom),
+    tokens: nameTokens(e),
+    telT: extractPhoneTail(e.Tel_Tuteur),
+    telE: extractPhoneTail(e.Tel_Enfant)
+  }));
+
+  for (let i = 0; i < meta.length; i++) {
+    const a = meta[i];
+    for (let j = i + 1; j < meta.length; j++) {
+      const b = meta[j];
+      const key = dupPairKey(a.e.ID, b.e.ID);
+      if (state.ignoredDupPairs && state.ignoredDupPairs[key]) continue;
+
+      let score = 0;
+      const reasons = [];
+
+      if (a.full && b.full && a.full === b.full) {
+        score += 75;
+        reasons.push('Nom complet identique');
+      } else {
+        let matchedTokens = 0;
+        const used = new Set();
+        a.tokens.forEach((ta) => {
+          for (let k = 0; k < b.tokens.length; k++) {
+            if (used.has(k)) continue;
+            const tb = b.tokens[k];
+            if (ta === tb || (ta.length >= 4 && tb.length >= 4 && levenshteinDist(ta, tb) <= 1)) {
+              matchedTokens++;
+              used.add(k);
+              break;
+            }
+          }
+        });
+
+        const minTok = Math.min(a.tokens.length, b.tokens.length);
+        if (minTok >= 2 && matchedTokens >= 2) {
+          score += matchedTokens === Math.max(a.tokens.length, b.tokens.length) ? 65 : 50;
+          reasons.push('Noms/prénoms très proches (ou inversés)');
+        } else {
+          const fullSim = strSimilarity(a.full, b.full);
+          if (fullSim >= 0.82) {
+            score += 55;
+            reasons.push('Orthographe très proche');
+          } else if (a.nom && b.nom && (a.nom === b.nom || (a.nom.length >= 5 && levenshteinDist(a.nom, b.nom) <= 1))) {
+            if (a.prenom && b.prenom && strSimilarity(a.prenom, b.prenom) >= 0.72) {
+              score += 50;
+              reasons.push('Même nom + prénom proche');
+            }
+          }
+        }
+      }
+
+      const sameTelTuteur = a.telT && b.telT && a.telT === b.telT;
+      const sameTelEnfant = a.telE && b.telE && a.telE === b.telE;
+      if (sameTelEnfant) {
+        score += 45;
+        reasons.push('Même tél. enfant');
+      } else if (sameTelTuteur) {
+        if (score >= 30 || (a.prenom && b.prenom && strSimilarity(a.prenom, b.prenom) >= 0.7)) {
+          score += 30;
+          reasons.push('Même tél. parent');
+        }
+      }
+
+      if (score >= 45) {
+        if (a.e.Classe && a.e.Classe === b.e.Classe) {
+          score += 10;
+          reasons.push('Même classe');
+        }
+        if (a.e.Sexe && b.e.Sexe && a.e.Sexe === b.e.Sexe) {
+          score += 5;
+        }
+        pairs.push({
+          key,
+          a: a.e,
+          b: b.e,
+          score: Math.min(99, score),
+          reasons
+        });
+      }
+    }
+  }
+
+  return pairs.sort((x, y) => y.score - x.score);
+}
+
+function updateDuplicatesNavBadge() {
+  if (!state.session) return;
+  const n = detectDuplicatePairs().length;
+  const topEl = $('nav-dups-badge-top');
+  const botEl = $('nav-dups-badge-bot');
+  if (topEl) {
+    topEl.textContent = n > 99 ? '99+' : String(n);
+    topEl.classList.toggle('hidden', n === 0);
+  }
+  if (botEl) {
+    botEl.textContent = n > 99 ? '99+' : String(n);
+    botEl.classList.toggle('hidden', n === 0);
+  }
+}
+
+function countChildPresences(childId) {
+  return state.presences.filter((p) => p.ID_Enfant === childId && p.Annule !== 'OUI').length;
+}
+
+function countChildSuivis(childId) {
+  return state.suivis.filter((s) => s.ID_Enfant === childId).length;
+}
+
+function previewMergeStats(idKeep, idDrop) {
+  const keepPres = state.presences.filter((p) => p.ID_Enfant === idKeep && p.Annule !== 'OUI');
+  const dropPres = state.presences.filter((p) => p.ID_Enfant === idDrop && p.Annule !== 'OUI');
+  const keepKeys = new Set(keepPres.map((p) => p.Date_Dimanche + '|' + p.Culte_Reel));
+
+  let addedPres = 0;
+  let dedupPres = 0;
+  dropPres.forEach((p) => {
+    const k = p.Date_Dimanche + '|' + p.Culte_Reel;
+    if (keepKeys.has(k)) {
+      dedupPres++;
+    } else {
+      keepKeys.add(k);
+      addedPres++;
+    }
+  });
+
+  const keepSuivis = countChildSuivis(idKeep);
+  const dropSuivis = countChildSuivis(idDrop);
+  return {
+    keepPres: keepPres.length,
+    addedPres,
+    dedupPres,
+    totalPres: keepPres.length + addedPres,
+    dropSuivis,
+    totalSuivis: keepSuivis + dropSuivis
+  };
+}
+
+async function ignoreDuplicatePair(idA, idB) {
+  const key = dupPairKey(idA, idB);
+  state.ignoredDupPairs[key] = new Date().toISOString();
+  await dbPut('meta', { key: 'ignoredDupPairs', value: state.ignoredDupPairs });
+  updateDuplicatesNavBadge();
+  renderDuplicatesView();
+  showToast('Paire marquée comme distincte (masquée sur cet appareil).');
+}
+
+async function resetIgnoredDuplicatePairs() {
+  state.ignoredDupPairs = {};
+  await dbPut('meta', { key: 'ignoredDupPairs', value: {} });
+  updateDuplicatesNavBadge();
+  renderDuplicatesView();
+  showToast('Toutes les paires ignorées ont été réaffichées.');
+}
+
+async function mergeDuplicatesRemote(idConserve, idFusionne, mergedFields) {
+  if (!navigator.onLine) {
+    return { ok: false, message: 'Connexion internet requise pour fusionner deux fiches.' };
+  }
+  if ((state.outbox || []).length > 0) {
+    return { ok: false, message: 'Veuillez d’abord synchroniser les saisies en attente (↻ Sync).' };
+  }
+  if (/^TMP_/i.test(idConserve) || /^TMP_/i.test(idFusionne)) {
+    return { ok: false, message: 'L’une des fiches n’est pas encore synchronisée. Appuyez sur ↻ Sync d’abord.' };
+  }
+  const res = await apiPost({
+    action: 'mergeDuplicates',
+    pin: state.session.pin,
+    moniteur: state.session.moniteur,
+    idConserve,
+    idFusionne,
+    mergedFields
+  });
+  if (res && res.ok) {
+    await syncAll(true);
+  }
+  return res;
+}
+
+async function undoFusionRemote(fusionId) {
+  if (!navigator.onLine) {
+    return { ok: false, message: 'Connexion internet requise pour annuler une fusion.' };
+  }
+  if ((state.outbox || []).length > 0) {
+    return { ok: false, message: 'Veuillez d’abord synchroniser les saisies en attente (↻ Sync).' };
+  }
+  const res = await apiPost({
+    action: 'undoFusion',
+    pin: state.session.pin,
+    moniteur: state.session.moniteur,
+    fusionId
+  });
+  if (res && res.ok) {
+    await syncAll(true);
+  }
+  return res;
+}
+
+function openMergeModal(idA, idB) {
+  const childA = state.enfants.find((e) => e.ID === idA);
+  const childB = state.enfants.find((e) => e.ID === idB);
+  if (!childA || !childB || childA.ID === childB.ID) {
+    showToast('Sélectionnez deux fiches distinctes.');
+    return;
+  }
+
+  const pA = countChildPresences(childA.ID);
+  const pB = countChildPresences(childB.ID);
+  const keepId = pB > pA ? childB.ID : childA.ID;
+  const values = {};
+  MERGE_FIELDS_META.forEach((f) => {
+    const keepObj = keepId === childA.ID ? childA : childB;
+    const dropObj = keepId === childA.ID ? childB : childA;
+    values[f.key] = String(keepObj[f.key] || dropObj[f.key] || '').trim();
+  });
+
+  state.mergeDraft = { a: childA, b: childB, keepId, values };
+  $('merge-error').classList.add('hidden');
+  $('merge-modal').classList.remove('hidden');
+  renderMergeModalBody();
+}
+
+function closeMergeModal() {
+  $('merge-modal').classList.add('hidden');
+  state.mergeDraft = null;
+}
+
+function renderMergeModalBody() {
+  const d = state.mergeDraft;
+  if (!d) return;
+  const keep = d.keepId === d.a.ID ? d.a : d.b;
+  const drop = d.keepId === d.a.ID ? d.b : d.a;
+  const stats = previewMergeStats(keep.ID, drop.ID);
+
+  $('merge-keep-selector').innerHTML = [d.a, d.b].map((c, idx) => {
+    const isKeep = c.ID === d.keepId;
+    const nbP = countChildPresences(c.ID);
+    const nbS = countChildSuivis(c.ID);
+    return `
+      <label class="merge-keep-card ${isKeep ? 'is-keep' : ''}">
+        <input type="radio" name="merge-keep-id" value="${esc(c.ID)}" ${isKeep ? 'checked' : ''}>
+        <div>
+          <span class="merge-keep-badge">${isKeep ? 'Fiche conservée' : 'Fiche fusionnée'}</span>
+          <div class="dup-side-name">${esc(fullName(c))}</div>
+          <div class="dup-side-meta">
+            Fiche ${idx === 0 ? 'A' : 'B'} • ID ${esc(c.ID)}<br>
+            ${esc(classeLabel(c.Classe))} • ${esc(c.Culte_Habituel || '—')}<br>
+            ${nbP} présence${nbP > 1 ? 's' : ''} • ${nbS} suivi${nbS > 1 ? 's' : ''}
+          </div>
+        </div>
+      </label>
+    `;
+  }).join('');
+
+  $('merge-stats-preview').innerHTML = `
+    <strong>Aperçu de la fusion :</strong> la fiche <strong>${esc(keep.ID)}</strong> sera conservée avec
+    <strong>${stats.totalPres} présence(s)</strong> (+${stats.addedPres} transférée(s)${stats.dedupPres > 0 ? ', ' + stats.dedupPres + ' doublon(s) neutralisé(s)' : ''})
+    et <strong>${stats.totalSuivis} suivi(s)</strong>. La fiche <strong>${esc(drop.ID)}</strong> passera au statut <em>FUSIONNE</em> (annulable par le Responsable).
+  `;
+
+  $('merge-fields-list').innerHTML = MERGE_FIELDS_META.map((f) => {
+    const valA = String(d.a[f.key] || '').trim();
+    const valB = String(d.b[f.key] || '').trim();
+    const curVal = String(d.values[f.key] || '');
+    const hasDiff = valA !== valB;
+
+    let inputHtml = '';
+    if (f.type === 'select') {
+      inputHtml = `
+        <select class="merge-field-input" data-merge-input="${esc(f.key)}">
+          <option value="">— Vide —</option>
+          ${f.options.map((o) => `<option value="${esc(o.v)}" ${curVal === o.v ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}
+        </select>
+      `;
+    } else {
+      inputHtml = `<input class="merge-field-input" type="${esc(f.type)}" data-merge-input="${esc(f.key)}" value="${esc(curVal)}" placeholder="Valeur finale...">`;
+    }
+
+    return `
+      <div class="merge-field-row ${hasDiff ? 'has-diff' : ''}">
+        <div class="merge-field-label">
+          <span>${esc(f.label)}</span>
+          ${hasDiff ? '<span class="dup-reason-tag">Différent</span>' : ''}
+        </div>
+        <div class="merge-field-choices">
+          <label class="merge-choice-btn">
+            <input type="radio" name="mf-${esc(f.key)}" data-merge-pick="${esc(f.key)}" value="${esc(valA)}" ${curVal === valA ? 'checked' : ''}>
+            <span><strong>A :</strong> ${esc(valA || '—')}</span>
+          </label>
+          <label class="merge-choice-btn">
+            <input type="radio" name="mf-${esc(f.key)}" data-merge-pick="${esc(f.key)}" value="${esc(valB)}" ${curVal === valB && valA !== valB ? 'checked' : ''}>
+            <span><strong>B :</strong> ${esc(valB || '—')}</span>
+          </label>
+        </div>
+        ${inputHtml}
+      </div>
+    `;
+  }).join('');
+
+  $('merge-keep-selector').querySelectorAll('input[name="merge-keep-id"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      d.keepId = r.value;
+      renderMergeModalBody();
+    });
+  });
+
+  $('merge-fields-list').querySelectorAll('[data-merge-pick]').forEach((r) => {
+    r.addEventListener('change', () => {
+      const k = r.dataset.mergePick;
+      d.values[k] = r.value;
+      const inp = $('merge-fields-list').querySelector('[data-merge-input="' + k + '"]');
+      if (inp) inp.value = r.value;
+    });
+  });
+
+  $('merge-fields-list').querySelectorAll('[data-merge-input]').forEach((inp) => {
+    const onChange = () => { d.values[inp.dataset.mergeInput] = inp.value; };
+    inp.addEventListener('input', onChange);
+    inp.addEventListener('change', onChange);
+  });
+}
+
+async function handleMergeFormSubmit(e) {
+  e.preventDefault();
+  const d = state.mergeDraft;
+  if (!d) return;
+
+  const errBox = $('merge-error');
+  const submitBtn = $('merge-submit-btn');
+  errBox.classList.add('hidden');
+
+  const idConserve = d.keepId;
+  const idFusionne = idConserve === d.a.ID ? d.b.ID : d.a.ID;
+  const mergedFields = {};
+  MERGE_FIELDS_META.forEach((f) => {
+    const v = String(d.values[f.key] || '').trim();
+    if (v !== '') mergedFields[f.key] = v;
+  });
+
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Fusion en cours...';
+
+  try {
+    const res = await mergeDuplicatesRemote(idConserve, idFusionne, mergedFields);
+    if (!res || !res.ok) {
+      errBox.textContent = (res && res.message) || 'Impossible de fusionner ces fiches.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+    state.dupManualA = '';
+    state.dupManualB = '';
+    closeMergeModal();
+    showToast('Fiches fusionnées avec succès !');
+    renderCurrentView();
+  } catch (err) {
+    errBox.textContent = 'Erreur réseau pendant la fusion : ' + err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Confirmer la fusion';
+  }
+}
+
+function parseSnapshotName(snapJson, fallbackId) {
+  try {
+    const obj = typeof snapJson === 'string' ? JSON.parse(snapJson) : snapJson;
+    if (obj && (obj.Nom || obj.Prenom)) {
+      return [obj.Nom, obj.Postnom, obj.Prenom].filter(Boolean).join(' ');
+    }
+  } catch (e) {}
+  return fallbackId || '—';
+}
+
+function parseJsonCount(raw) {
+  try {
+    const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(arr) ? arr.length : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function renderDuplicatesView() {
+  const isAdmin = state.session && state.session.role === 'RESPONSABLE';
+  if (!isAdmin && state.dupSubTab === 'journal') state.dupSubTab = 'auto';
+
+  const pairs = detectDuplicatePairs();
+  const ignoredCount = Object.keys(state.ignoredDupPairs || {}).length;
+  const pendingOutbox = (state.outbox || []).length;
+
+  let bodyHtml = '';
+
+  if (state.dupSubTab === 'auto') {
+    const q = normalizeText(state.dupSearchQuery);
+    const filtered = pairs.filter((p) => {
+      if (!q) return true;
+      const hay = normalizeText(fullName(p.a) + ' ' + fullName(p.b) + ' ' + p.a.Tel_Tuteur + ' ' + p.b.Tel_Tuteur);
+      return hay.includes(q);
+    });
+
+    bodyHtml = `
+      <div class="dup-search-row">
+        <input id="dup-auto-search" type="search" class="search-input" placeholder="Filtrer les doublons détectés (nom, téléphone...)" value="${esc(state.dupSearchQuery)}">
+        ${ignoredCount > 0 ? `<button id="dup-reset-ignored" type="button" class="btn btn-outline btn-sm">Réafficher ignorés (${ignoredCount})</button>` : ''}
+      </div>
+
+      ${filtered.length === 0 ? `
+        <div class="empty-state" style="margin-top:12px;">
+          <strong>Aucun doublon probable détecté.</strong>
+          <p>Utilisez l’onglet <em>Comparaison manuelle</em> si vous souhaitez fusionner deux fiches précises.</p>
+        </div>
+      ` : `
+        <div class="dup-pair-list">
+          ${filtered.map((p) => {
+            const pA = countChildPresences(p.a.ID);
+            const pB = countChildPresences(p.b.ID);
+            const scoreCls = p.score >= 80 ? 'dup-score-high' : 'dup-score-mid';
+            return `
+              <div class="dup-card">
+                <div class="dup-card-head">
+                  <span class="dup-score ${scoreCls}">Ressemblance ${p.score} %</span>
+                  <div class="dup-reasons">
+                    ${p.reasons.map((r) => `<span class="dup-reason-tag">${esc(r)}</span>`).join('')}
+                  </div>
+                </div>
+                <div class="dup-compare-grid">
+                  <div class="dup-side">
+                    <div class="dup-side-name">${esc(fullName(p.a))}</div>
+                    <div class="dup-side-meta">
+                      ${esc(classeLabel(p.a.Classe))} • ${esc(p.a.Culte_Habituel || '—')} • ${esc(p.a.Sexe || '—')}<br>
+                      Tuteur : ${esc(p.a.Noms_Tuteur || '—')} (${esc(p.a.Tel_Tuteur || 'sans tél.')})<br>
+                      ID : ${esc(p.a.ID)} • ${pA} présence${pA > 1 ? 's' : ''}
+                    </div>
+                  </div>
+                  <div class="dup-side">
+                    <div class="dup-side-name">${esc(fullName(p.b))}</div>
+                    <div class="dup-side-meta">
+                      ${esc(classeLabel(p.b.Classe))} • ${esc(p.b.Culte_Habituel || '—')} • ${esc(p.b.Sexe || '—')}<br>
+                      Tuteur : ${esc(p.b.Noms_Tuteur || '—')} (${esc(p.b.Tel_Tuteur || 'sans tél.')})<br>
+                      ID : ${esc(p.b.ID)} • ${pB} présence${pB > 1 ? 's' : ''}
+                    </div>
+                  </div>
+                </div>
+                <div class="dup-card-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-ignore-a="${esc(p.a.ID)}" data-ignore-b="${esc(p.b.ID)}">Pas un doublon</button>
+                  <button type="button" class="btn btn-accent btn-sm" data-compare-a="${esc(p.a.ID)}" data-compare-b="${esc(p.b.ID)}">Comparer &amp; Fusionner</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    `;
+  } else if (state.dupSubTab === 'manual') {
+    const allKids = getAllActiveEnfants();
+    const filterKids = (query) => {
+      const q = normalizeText(query);
+      const res = q
+        ? allKids.filter((e) => normalizeText(fullName(e) + ' ' + e.ID + ' ' + e.Tel_Tuteur + ' ' + e.Noms_Tuteur).includes(q))
+        : allKids;
+      return res.slice(0, 40);
+    };
+    const listA = filterKids(state.dupManualSearchA);
+    const listB = filterKids(state.dupManualSearchB);
+    const canCompare = state.dupManualA && state.dupManualB && state.dupManualA !== state.dupManualB;
+
+    bodyHtml = `
+      <div class="dup-manual-grid">
+        <div class="dup-picker-box">
+          <h4>Fiche A (toutes classes &amp; cultes)</h4>
+          <input id="dup-manual-search-a" type="search" class="search-input" placeholder="Rechercher le 1er enfant..." value="${esc(state.dupManualSearchA)}">
+          <div class="dup-picker-list">
+            ${listA.map((e) => `
+              <button type="button" class="dup-picker-item ${state.dupManualA === e.ID ? 'selected' : ''}" data-pick-a="${esc(e.ID)}">
+                <div class="dup-picker-item-name">${esc(fullName(e))}</div>
+                <div class="dup-picker-item-meta">${esc(classeLabel(e.Classe))} • ${esc(e.Culte_Habituel || '—')} • ID ${esc(e.ID)}</div>
+              </button>
+            `).join('') || '<div class="dup-side-meta">Aucun résultat</div>'}
+          </div>
+        </div>
+
+        <div class="dup-picker-box">
+          <h4>Fiche B (toutes classes &amp; cultes)</h4>
+          <input id="dup-manual-search-b" type="search" class="search-input" placeholder="Rechercher le 2e enfant..." value="${esc(state.dupManualSearchB)}">
+          <div class="dup-picker-list">
+            ${listB.map((e) => `
+              <button type="button" class="dup-picker-item ${state.dupManualB === e.ID ? 'selected' : ''}" data-pick-b="${esc(e.ID)}">
+                <div class="dup-picker-item-name">${esc(fullName(e))}</div>
+                <div class="dup-picker-item-meta">${esc(classeLabel(e.Classe))} • ${esc(e.Culte_Habituel || '—')} • ID ${esc(e.ID)}</div>
+              </button>
+            `).join('') || '<div class="dup-side-meta">Aucun résultat</div>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="dup-manual-footer">
+        <button id="dup-manual-compare-btn" type="button" class="btn btn-accent" ${canCompare ? '' : 'disabled'}>
+          Comparer &amp; Fusionner ces 2 fiches
+        </button>
+      </div>
+    `;
+  } else if (state.dupSubTab === 'journal' && isAdmin) {
+    const logs = (state.fusions || []).slice().reverse();
+    bodyHtml = logs.length === 0 ? `
+      <div class="empty-state" style="margin-top:12px;">
+        <strong>Aucune fusion enregistrée.</strong>
+        <p>Toutes les fusions réalisées par les moniteurs apparaîtront ici avec possibilité d’annulation en 1 clic.</p>
+      </div>
+    ` : `
+      <div class="fusion-log-list">
+        ${logs.map((f) => {
+          const isActive = f.Statut !== 'ANNULE';
+          const keepName = parseSnapshotName(f.Snapshot_Enfant_Conserve, f.ID_Conserve);
+          const dropName = parseSnapshotName(f.Snapshot_Enfant_Fusionne, f.ID_Fusionne);
+          const nbPres = parseJsonCount(f.Presence_IDs_Deplaces);
+          const nbSuivis = parseJsonCount(f.Suivi_IDs_Deplaces);
+          return `
+            <div class="fusion-card">
+              <div class="fusion-card-head">
+                <strong>${esc(f.Fusion_ID)}</strong>
+                <span class="fusion-status-pill ${isActive ? 'fusion-status-actif' : 'fusion-status-annule'}">
+                  ${isActive ? 'ACTIVE' : 'ANNULÉE'}
+                </span>
+              </div>
+              <div class="dup-side-meta" style="margin-bottom:10px;">
+                <div><strong>Conservée :</strong> ${esc(keepName)} (${esc(f.ID_Conserve)})</div>
+                <div><strong>Fusionnée :</strong> ${esc(dropName)} (${esc(f.ID_Fusionne)})</div>
+                <div><strong>Par :</strong> ${esc(f.Moniteur || '—')} • <strong>Le :</strong> ${esc(f.Date_Fusion || '—')}</div>
+                <div><strong>Déplacés :</strong> ${nbPres} présence(s) • ${nbSuivis} suivi(s)</div>
+                ${!isActive ? `<div><strong>Annulée le :</strong> ${esc(f.Annule_Le || '—')} par ${esc(f.Annule_Par || '—')}</div>` : ''}
+              </div>
+              ${isActive ? `
+                <div class="fusion-card-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-undo-fusion="${esc(f.Fusion_ID)}">Annuler cette fusion</button>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  $('view-container').innerHTML = `
+    <div class="card">
+      <div class="dup-header">
+        <div>
+          <h2>Gestion des doublons</h2>
+          <p class="dup-sub">Détectez et fusionnez les fiches en double sans perdre aucune présence ni aucun suivi.</p>
+        </div>
+      </div>
+
+      ${!navigator.onLine ? '<div class="alert-box alert-warn" style="margin-bottom:10px;">Connexion internet requise pour exécuter ou annuler une fusion.</div>' : ''}
+      ${pendingOutbox > 0 ? `<div class="alert-box alert-warn" style="margin-bottom:10px;">${pendingOutbox} saisie(s) en attente : appuyez sur <strong>↻ Sync</strong> avant de fusionner.</div>` : ''}
+
+      <div class="subtabs-bar" role="tablist">
+        <button type="button" class="subtab-btn ${state.dupSubTab === 'auto' ? 'active' : ''}" data-dup-tab="auto">
+          <span>Détection auto</span><span class="subtab-count">${pairs.length}</span>
+        </button>
+        <button type="button" class="subtab-btn ${state.dupSubTab === 'manual' ? 'active' : ''}" data-dup-tab="manual">
+          <span>Comparaison manuelle</span>
+        </button>
+        ${isAdmin ? `
+          <button type="button" class="subtab-btn ${state.dupSubTab === 'journal' ? 'active' : ''}" data-dup-tab="journal">
+            <span>Journal</span><span class="subtab-count">${(state.fusions || []).length}</span>
+          </button>
+        ` : ''}
+      </div>
+
+      ${bodyHtml}
+    </div>
+  `;
+
+  $('view-container').querySelectorAll('[data-dup-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dupSubTab = btn.dataset.dupTab;
+      renderDuplicatesView();
+    });
+  });
+
+  const autoSearch = $('dup-auto-search');
+  if (autoSearch) {
+    autoSearch.addEventListener('input', (e) => {
+      state.dupSearchQuery = e.target.value;
+      renderDuplicatesView();
+      const el = $('dup-auto-search');
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+
+  const resetIgn = $('dup-reset-ignored');
+  if (resetIgn) resetIgn.addEventListener('click', resetIgnoredDuplicatePairs);
+
+  $('view-container').querySelectorAll('[data-compare-a]').forEach((btn) => {
+    btn.addEventListener('click', () => openMergeModal(btn.dataset.compareA, btn.dataset.compareB));
+  });
+
+  $('view-container').querySelectorAll('[data-ignore-a]').forEach((btn) => {
+    btn.addEventListener('click', () => ignoreDuplicatePair(btn.dataset.ignoreA, btn.dataset.ignoreB));
+  });
+
+  const searchA = $('dup-manual-search-a');
+  if (searchA) {
+    searchA.addEventListener('input', (e) => {
+      state.dupManualSearchA = e.target.value;
+      renderDuplicatesView();
+      const el = $('dup-manual-search-a');
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+  const searchB = $('dup-manual-search-b');
+  if (searchB) {
+    searchB.addEventListener('input', (e) => {
+      state.dupManualSearchB = e.target.value;
+      renderDuplicatesView();
+      const el = $('dup-manual-search-b');
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+
+  $('view-container').querySelectorAll('[data-pick-a]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dupManualA = btn.dataset.pickA;
+      renderDuplicatesView();
+    });
+  });
+  $('view-container').querySelectorAll('[data-pick-b]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.dupManualB = btn.dataset.pickB;
+      renderDuplicatesView();
+    });
+  });
+
+  const manualBtn = $('dup-manual-compare-btn');
+  if (manualBtn) {
+    manualBtn.addEventListener('click', () => {
+      if (state.dupManualA && state.dupManualB && state.dupManualA !== state.dupManualB) {
+        openMergeModal(state.dupManualA, state.dupManualB);
+      }
+    });
+  }
+
+  $('view-container').querySelectorAll('[data-undo-fusion]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fid = btn.dataset.undoFusion;
+      if (!window.confirm('Annuler la fusion ' + fid + ' et restaurer la fiche d’origine ?')) return;
+      btn.disabled = true;
+      btn.textContent = 'Annulation...';
+      try {
+        const res = await undoFusionRemote(fid);
+        if (res && res.ok) {
+          showToast('Fusion annulée et fiche restaurée.');
+          renderCurrentView();
+        } else {
+          showToast((res && res.message) || 'Impossible d’annuler cette fusion.');
+          btn.disabled = false;
+          btn.textContent = 'Annuler cette fusion';
+        }
+      } catch (err) {
+        showToast('Erreur réseau : ' + err.message);
+        btn.disabled = false;
+        btn.textContent = 'Annuler cette fusion';
+      }
+    });
+  });
+}
+
 /* ---------- Initialisation ---------- */
 
 async function registerSW() {
@@ -2548,9 +3325,18 @@ async function init() {
     if (e.target === $('suivi-modal')) closeSuiviModal();
   });
 
+  // Modale fusion des doublons (Étape 5)
+  $('merge-form').addEventListener('submit', handleMergeFormSubmit);
+  $('merge-modal-close').addEventListener('click', closeMergeModal);
+  $('merge-cancel-btn').addEventListener('click', closeMergeModal);
+  $('merge-modal').addEventListener('click', (e) => {
+    if (e.target === $('merge-modal')) closeMergeModal();
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!$('suivi-modal').classList.contains('hidden')) closeSuiviModal();
+      if (!$('merge-modal').classList.contains('hidden')) closeMergeModal();
+      else if (!$('suivi-modal').classList.contains('hidden')) closeSuiviModal();
       else if (!$('child-modal').classList.contains('hidden')) closeChildModal();
     }
   });

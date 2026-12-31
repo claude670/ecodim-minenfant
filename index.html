@@ -38,7 +38,7 @@
           <img src="./icon.svg" alt="Logo ECODIM — ECC 3e CBCA" class="login-logo">
           <h1>ECODIM</h1>
           <p class="login-parish">Paroisse de Limete — ECC 3ᵉ CBCA</p>
-          <p class="login-subline">École de Dimanche • 1er &amp; 2e culte</p>
+          <p class="login-subline">École de Dimanche</p>
         </div>
 
         <hr class="login-divider">
@@ -98,7 +98,7 @@
         <button type="button" class="top-nav-item active" data-view="home">Accueil</button>
         <button type="button" class="top-nav-item" data-view="classes">Classes</button>
         <button type="button" class="top-nav-item" data-view="alerts">Alertes <span id="nav-alerts-badge-top" class="nav-badge hidden">0</span></button>
-        <button type="button" class="top-nav-item" data-view="duplicates">Doublons</button>
+        <button type="button" class="top-nav-item" data-view="duplicates">Doublons <span id="nav-dups-badge-top" class="nav-badge nav-badge-warn hidden">0</span></button>
         <button type="button" class="top-nav-item" data-view="reports">Bilans</button>
         <button type="button" class="top-nav-item hidden" data-view="admin" data-admin-only="true">Admin</button>
       </div>
@@ -121,7 +121,7 @@
         <span class="nav-ico-wrap"><span class="nav-ico">◔</span><span id="nav-alerts-badge-bot" class="nav-badge nav-badge-bot hidden">0</span></span><span>Alertes</span>
       </button>
       <button type="button" class="bottom-nav-item" data-view="duplicates">
-        <span class="nav-ico">⇄</span><span>Doublons</span>
+        <span class="nav-ico-wrap"><span class="nav-ico">⇄</span><span id="nav-dups-badge-bot" class="nav-badge nav-badge-bot nav-badge-warn hidden">0</span></span><span>Doublons</span>
       </button>
       <button type="button" class="bottom-nav-item" data-view="reports">
         <span class="nav-ico">▤</span><span>Bilans</span>
@@ -330,6 +330,31 @@
           <div id="suivi-child-history"></div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ===== MODALE FUSION DES DOUBLONS (ÉTAPE 5) ===== -->
+  <div id="merge-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="merge-modal-title">
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="merge-modal-title">Comparer &amp; Fusionner</h3>
+          <p id="merge-modal-sub" class="modal-sub">Choisissez la fiche principale et vérifiez chaque champ avant la fusion.</p>
+        </div>
+        <button id="merge-modal-close" type="button" class="modal-close" aria-label="Fermer">&times;</button>
+      </div>
+
+      <form id="merge-form" class="modal-body" autocomplete="off">
+        <div id="merge-keep-selector" class="merge-keep-grid"></div>
+        <div id="merge-stats-preview" class="merge-stats-box"></div>
+        <div id="merge-fields-list" class="merge-fields-list"></div>
+        <div id="merge-error" class="alert-box alert-error hidden"></div>
+
+        <div class="modal-footer">
+          <button id="merge-cancel-btn" type="button" class="btn btn-outline">Annuler</button>
+          <button id="merge-submit-btn" type="submit" class="btn btn-accent">Confirmer la fusion</button>
+        </div>
+      </form>
     </div>
   </div>
 
