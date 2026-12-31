@@ -132,6 +132,132 @@
     </nav>
   </section>
 
+  <!-- ===== MODALE ENFANT (INSCRIPTION / ÉDITION) ===== -->
+  <div id="child-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="child-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="child-modal-title">Enregistrer un enfant</h3>
+          <p id="child-modal-sub" class="modal-sub"></p>
+        </div>
+        <button id="child-modal-close" type="button" class="modal-close" aria-label="Fermer">&times;</button>
+      </div>
+
+      <form id="child-form" class="modal-body" autocomplete="off">
+        <input id="cf-id" type="hidden">
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-nom">Nom *</label>
+            <input id="cf-nom" type="text" placeholder="Ex : MUKENDI" required>
+          </div>
+          <div class="form-group">
+            <label for="cf-postnom">Postnom</label>
+            <input id="cf-postnom" type="text" placeholder="Ex : KABONGO">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-prenom">Prénom</label>
+            <input id="cf-prenom" type="text" placeholder="Ex : Grâce">
+          </div>
+          <div class="form-group">
+            <label for="cf-sexe">Sexe *</label>
+            <select id="cf-sexe" required>
+              <option value="">Choisir...</option>
+              <option value="F">Fille (F)</option>
+              <option value="M">Garçon (M)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-classe">Classe *</label>
+            <select id="cf-classe" required>
+              <option value="1">1re Classe</option>
+              <option value="2">2e Classe</option>
+              <option value="3">3e Classe</option>
+              <option value="4">4e Classe</option>
+              <option value="5">5e Classe</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="cf-culte">Culte habituel *</label>
+            <select id="cf-culte" required>
+              <option value="1er culte">1er culte</option>
+              <option value="2e culte">2e culte</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-date-naiss">Date de naissance <span class="opt-label">(optionnel)</span></label>
+            <input id="cf-date-naiss" type="date">
+          </div>
+          <div class="form-group">
+            <label for="cf-annee-naiss">Année de naissance <span class="opt-label">(optionnel)</span></label>
+            <input id="cf-annee-naiss" type="number" inputmode="numeric" min="2000" max="2035" placeholder="Ex : 2018">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-tuteur">Noms du parent / tuteur</label>
+            <input id="cf-tuteur" type="text" placeholder="Ex : Papa Jean">
+          </div>
+          <div class="form-group">
+            <label for="cf-tel-tuteur">Tél. du parent / tuteur</label>
+            <input id="cf-tel-tuteur" type="tel" placeholder="Ex : 0812345678">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-quartier">Quartier</label>
+            <input id="cf-quartier" type="text" placeholder="Ex : Limete, Kingabwa...">
+          </div>
+          <div class="form-group">
+            <label for="cf-tel-enfant">Tél. de l’enfant <span class="opt-label">(optionnel)</span></label>
+            <input id="cf-tel-enfant" type="tel" placeholder="Optionnel">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cf-adresse">Adresse</label>
+            <input id="cf-adresse" type="text" placeholder="Avenue, n°">
+          </div>
+          <div class="form-group">
+            <label for="cf-famille">Famille / Fratrie <span class="opt-label">(optionnel)</span></label>
+            <input id="cf-famille" type="text" placeholder="Ex : Famille Mukendi">
+          </div>
+        </div>
+
+        <div id="cf-mark-present-wrap" class="check-card">
+          <label class="check-label">
+            <input id="cf-mark-present" type="checkbox" checked>
+            <span id="cf-mark-present-text">Marquer présent(e) ce dimanche</span>
+          </label>
+          <select id="cf-mark-culte" class="inline-select">
+            <option value="1er culte">1er culte</option>
+            <option value="2e culte">2e culte</option>
+          </select>
+        </div>
+
+        <div id="cf-dup-warning" class="alert-box alert-warn hidden"></div>
+        <div id="cf-error" class="alert-box alert-error hidden"></div>
+
+        <div class="modal-footer">
+          <button id="cf-cancel-btn" type="button" class="btn btn-outline">Annuler</button>
+          <button id="cf-submit-btn" type="submit" class="btn btn-accent">Enregistrer &amp; Marquer présent</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="./app.js"></script>

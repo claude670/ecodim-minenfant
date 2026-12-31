@@ -1,12 +1,13 @@
 /* ============================================================
  * ECODIM MINENFANT, Paroisse de Limete — ECC 3e CBCA
- * Application PWA (v2.3.0)
+ * Application PWA — Étape 3 (v2.4.0)
+ * Inscription, Présences (1er & 2e culte) & Classes générales
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.3.0';
+const PWA_VERSION = '2.4.0';
 
 const state = {
   db: null,
@@ -22,7 +23,16 @@ const state = {
   currentView: 'home',
   swActive: false,
   deferredInstallPrompt: null,
-  syncing: false
+  syncing: false,
+  syncTimer: null,
+  // État de l'onglet Classes (Étape 3)
+  selectedClass: '1',
+  selectedDate: getMostRecentSunday(),
+  selectedSubTab: '1er culte', // '1er culte' | '2e culte' | 'generale'
+  searchQuery: '',
+  culteFilter: 'habituels',    // 'habituels' | 'tous' | 'presents' | 'non_pointes'
+  generaleFilter: 'presents',  // 'presents' | 'inscrits'
+  modalDupConfirmed: false
 };
 
 /* ---------- Utilitaires ---------- */
@@ -44,9 +54,107 @@ function formatName(name) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+function normalizeText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeClasse(val) {
+  const m = String(val || '').match(/[1-5]/);
+  return m ? m[0] : '';
+}
+
+function normalizeSexe(val) {
+  const s = normalizeText(val);
+  if (s === 'm' || s === 'g' || s.startsWith('garc') || s.startsWith('masc')) return 'M';
+  if (s === 'f' || s.startsWith('fill') || s.startsWith('fem')) return 'F';
+  return '';
+}
+
+function normalizeCulte(val) {
+  const s = normalizeText(val);
+  if (!s) return '';
+  if (s === '1' || s.startsWith('1')) return '1er culte';
+  if (s === '2' || s.startsWith('2')) return '2e culte';
+  return '';
+}
+
+function normalizeDateStr(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const fr = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (fr) return fr[3] + '-' + fr[2] + '-' + fr[1];
+  return s;
+}
+
+function toLocalYMD(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + d;
+}
+
+function parseLocalYMD(ymd) {
+  const parts = String(ymd || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return new Date();
+  return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+}
+
+function getMostRecentSunday(refDate) {
+  const d = refDate ? new Date(refDate.getTime()) : new Date();
+  d.setHours(12, 0, 0, 0);
+  const day = d.getDay(); // 0 = Dimanche
+  d.setDate(d.getDate() - day);
+  return toLocalYMD(d);
+}
+
+function shiftDays(ymd, deltaDays) {
+  const d = parseLocalYMD(ymd);
+  d.setDate(d.getDate() + deltaDays);
+  return toLocalYMD(d);
+}
+
+function formatDateFR(ymd) {
+  if (!ymd) return '';
+  const d = parseLocalYMD(ymd);
+  const txt = d.toLocaleDateString('fr-FR', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+  });
+  return txt.charAt(0).toUpperCase() + txt.slice(1);
+}
+
+function formatShortDateFR(ymd) {
+  if (!ymd) return '';
+  const d = parseLocalYMD(ymd);
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
 function classeLabel(c) {
-  const n = String(c);
+  const n = normalizeClasse(c) || String(c);
   return n === '1' ? '1re Classe' : n + 'e Classe';
+}
+
+function fullName(e) {
+  return [e.Nom, e.Postnom, e.Prenom].map((x) => String(x || '').trim()).filter(Boolean).join(' ') || 'Sans nom';
+}
+
+function getInitials(e) {
+  const parts = [e.Nom, e.Prenom || e.Postnom].map((x) => String(x || '').trim()).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+function genId(prefix) {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return prefix + '-' + window.crypto.randomUUID().slice(0, 12).toUpperCase();
+  }
+  return prefix + '-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase();
 }
 
 function formatDateTime(iso) {
@@ -61,6 +169,31 @@ function formatDateTime(iso) {
   } catch (e) {
     return String(iso);
   }
+}
+
+function sanitizeEnfant(raw) {
+  const e = Object.assign({}, raw);
+  e.ID = String(e.ID || '').trim();
+  e.Nom = String(e.Nom || '').trim();
+  e.Postnom = String(e.Postnom || '').trim();
+  e.Prenom = String(e.Prenom || '').trim();
+  e.Sexe = normalizeSexe(e.Sexe) || String(e.Sexe || '').trim();
+  e.Classe = normalizeClasse(e.Classe) || String(e.Classe || '').trim();
+  e.Culte_Habituel = normalizeCulte(e.Culte_Habituel) || '1er culte';
+  e.Statut = String(e.Statut || 'Actif').trim() || 'Actif';
+  e.Date_Naissance = normalizeDateStr(e.Date_Naissance);
+  return e;
+}
+
+function sanitizePresence(raw) {
+  const p = Object.assign({}, raw);
+  p.Presence_ID = String(p.Presence_ID || '').trim();
+  p.Date_Dimanche = normalizeDateStr(p.Date_Dimanche);
+  p.ID_Enfant = String(p.ID_Enfant || '').trim();
+  p.Culte_Reel = normalizeCulte(p.Culte_Reel) || String(p.Culte_Reel || '').trim();
+  p.Classe_Reelle = normalizeClasse(p.Classe_Reelle) || String(p.Classe_Reelle || '').trim();
+  p.Annule = String(p.Annule || 'NON').toUpperCase() === 'OUI' ? 'OUI' : 'NON';
+  return p;
 }
 
 let toastTimer = null;
@@ -185,7 +318,7 @@ async function apiPost(payload) {
   return await res.json();
 }
 
-/* ---------- État local & réseau ---------- */
+/* ---------- État local, Outbox & Synchronisation ---------- */
 
 function updateNetworkUI() {
   const online = navigator.onLine;
@@ -226,10 +359,195 @@ async function loadLocalState() {
   if (cfgRec && cfgRec.value) state.config = cfgRec.value;
   state.lastSync = syncRec ? syncRec.value : null;
   state.serverVersion = verRec ? verRec.value : null;
-  state.enfants = enfants;
-  state.presences = presences;
+  state.enfants = enfants.map(sanitizeEnfant);
+  state.presences = presences.map(sanitizePresence);
   state.suivis = suivis;
-  state.outbox = outbox;
+  state.outbox = outbox.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+}
+
+async function queueOperation(type, payload) {
+  const op = {
+    opId: genId('OP'),
+    seq: Date.now() * 100 + Math.floor(Math.random() * 100),
+    createdAt: new Date().toISOString(),
+    type,
+    payload,
+    lastError: ''
+  };
+  state.outbox.push(op);
+  await dbPut('outbox', op);
+  updateNetworkUI();
+  scheduleBackgroundSync();
+  return op;
+}
+
+function scheduleBackgroundSync() {
+  clearTimeout(state.syncTimer);
+  if (!navigator.onLine || !state.session) return;
+  state.syncTimer = setTimeout(() => {
+    syncAll(true);
+  }, 1200);
+}
+
+async function applyIdMapLocally(idMap) {
+  if (!idMap || Object.keys(idMap).length === 0) return;
+
+  for (let i = 0; i < state.enfants.length; i++) {
+    const e = state.enfants[i];
+    if (idMap[e.ID]) {
+      const oldId = e.ID;
+      e.ID = idMap[oldId];
+      await dbDelete('enfants', oldId);
+      await dbPut('enfants', e);
+    }
+  }
+
+  for (let i = 0; i < state.presences.length; i++) {
+    const p = state.presences[i];
+    if (idMap[p.ID_Enfant]) {
+      p.ID_Enfant = idMap[p.ID_Enfant];
+      await dbPut('presences', p);
+    }
+  }
+
+  for (let i = 0; i < state.outbox.length; i++) {
+    const op = state.outbox[i];
+    let changed = false;
+    if (op.payload && op.payload.ID && idMap[op.payload.ID]) {
+      op.payload.ID = idMap[op.payload.ID];
+      changed = true;
+    }
+    if (op.payload && op.payload.ID_Enfant && idMap[op.payload.ID_Enfant]) {
+      op.payload.ID_Enfant = idMap[op.payload.ID_Enfant];
+      changed = true;
+    }
+    if (changed) await dbPut('outbox', op);
+  }
+}
+
+async function syncAll(silent) {
+  if (!state.session || state.syncing) return;
+  if (!navigator.onLine) {
+    if (!silent) showToast('Mode hors ligne : vos saisies sont enregistrées localement.');
+    return;
+  }
+
+  state.syncing = true;
+  const syncBtn = $('btn-sync');
+  if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = '↻ ...'; }
+
+  try {
+    // 1. Envoyer d'abord les opérations en attente (outbox)
+    let pushedCount = 0;
+    if (state.outbox.length > 0) {
+      const snapshot = state.outbox.slice().sort((a, b) => (a.seq || 0) - (b.seq || 0));
+      const batchRes = await apiPost({
+        action: 'syncBatch',
+        pin: state.session.pin,
+        moniteur: state.session.moniteur,
+        operations: snapshot.map((op) => ({
+          opId: op.opId,
+          type: op.type,
+          payload: op.payload
+        }))
+      });
+
+      if (!batchRes.ok) {
+        if (batchRes.error === 'PIN_INVALIDE') {
+          showToast('Votre code PIN a changé. Veuillez vous reconnecter.', 4500);
+          return;
+        }
+        if (!silent) showToast(batchRes.message || 'Erreur lors de l’envoi.');
+        return;
+      }
+
+      const okIds = new Set((batchRes.results || []).filter((r) => r.ok).map((r) => r.opId));
+      const errMap = {};
+      (batchRes.errors || []).forEach((er) => { errMap[er.opId] = er.message; });
+
+      for (const opId of okIds) {
+        await dbDelete('outbox', opId);
+        pushedCount++;
+      }
+      state.outbox = state.outbox.filter((op) => !okIds.has(op.opId));
+
+      for (const op of state.outbox) {
+        if (errMap[op.opId]) {
+          op.lastError = errMap[op.opId];
+          await dbPut('outbox', op);
+        }
+      }
+
+      if (batchRes.idMap) {
+        await applyIdMapLocally(batchRes.idMap);
+      }
+
+      if (batchRes.errors && batchRes.errors.length > 0) {
+        showToast('Attention : ' + batchRes.errors[0].message, 4500);
+      }
+      updateNetworkUI();
+    }
+
+    // 2. Récupérer les données fraîches si la file est vide (évite d'écraser des saisies non envoyées)
+    if (state.outbox.length === 0) {
+      if (state.session.role === 'RESPONSABLE') {
+        apiPing().then((p) => {
+          if (p && p.ok && p.version) {
+            state.serverVersion = p.version;
+            dbPut('meta', { key: 'serverVersion', value: p.version });
+            if (state.currentView === 'admin') renderAdminView();
+          }
+        }).catch(() => {});
+      }
+
+      const res = await apiPost({
+        action: 'getData',
+        pin: state.session.pin,
+        moniteur: state.session.moniteur
+      });
+
+      if (!res.ok) {
+        if (res.error === 'PIN_INVALIDE') {
+          showToast('Votre code PIN a changé. Veuillez vous reconnecter.', 4500);
+          return;
+        }
+        if (!silent) showToast(res.message || 'Erreur de synchronisation.');
+        return;
+      }
+
+      // Vérifier qu'aucune nouvelle saisie locale n'a été ajoutée pendant l'appel réseau
+      if (state.outbox.length === 0) {
+        state.enfants = (res.enfants || []).map(sanitizeEnfant);
+        state.presences = (res.presences || []).map(sanitizePresence);
+        state.suivis = res.suivis || [];
+        if (res.config) state.config = res.config;
+        state.lastSync = new Date().toISOString();
+
+        await Promise.all([
+          dbReplaceAll('enfants', state.enfants),
+          dbReplaceAll('presences', state.presences),
+          dbReplaceAll('suivis', state.suivis),
+          dbPut('meta', { key: 'config', value: state.config }),
+          dbPut('meta', { key: 'lastSync', value: state.lastSync })
+        ]);
+        if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
+        if (res.journalFusions) await dbReplaceAll('fusions', res.journalFusions);
+      }
+
+      if (!silent) {
+        showToast(pushedCount > 0 ? pushedCount + ' saisie(s) synchronisée(s).' : 'Données à jour.');
+      }
+      renderCurrentView();
+    } else {
+      renderCurrentView();
+    }
+  } catch (err) {
+    if (!silent) showToast('Connexion lente ou coupée : données locales conservées.');
+  } finally {
+    state.syncing = false;
+    if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '↻ Sync'; }
+    updateNetworkUI();
+  }
 }
 
 /* ---------- Connexion / Déconnexion ---------- */
@@ -286,7 +604,7 @@ async function handleLoginSubmit(e) {
 
         enterApp();
         showToast('Bienvenue, ' + moniteur + ' !');
-        await syncFromServer(true);
+        await syncAll(true);
         return;
       } catch (netErr) {
         if (state.lastAccount && state.lastAccount.pinHash === pinHash) {
@@ -361,68 +679,372 @@ async function handleAdminPingTest() {
   }
 }
 
-/* ---------- Synchronisation ---------- */
+/* ---------- Données métier (Classes & Présences) ---------- */
 
-async function syncFromServer(silent) {
-  if (!state.session || state.syncing) return;
-  if (!navigator.onLine) {
-    if (!silent) showToast('Mode hors ligne : données locales affichées.');
+function getActiveEnfants(classeOpt) {
+  return state.enfants
+    .filter((e) => e.Statut !== 'FUSIONNE' && e.Statut !== 'Archive' && e.Statut !== 'Supprime')
+    .filter((e) => {
+      if (classeOpt) return String(e.Classe) === String(classeOpt);
+      if (state.session.role === 'RESPONSABLE') return true;
+      return String(e.Classe) === String(state.session.classeScope);
+    })
+    .sort((a, b) => fullName(a).localeCompare(fullName(b), 'fr', { sensitivity: 'base' }));
+}
+
+function getPresenceMapForDate(dateYmd, classeOpt) {
+  // Retourne { byChild: { [childId]: { c1: presenceObj|null, c2: presenceObj|null } }, count1, count2, uniqueIds }
+  const activeEnfantMap = {};
+  getActiveEnfants(classeOpt).forEach((e) => { activeEnfantMap[e.ID] = e; });
+
+  const byChild = {};
+  const set1 = new Set();
+  const set2 = new Set();
+  const setUnique = new Set();
+
+  state.presences.forEach((p) => {
+    if (p.Date_Dimanche !== dateYmd) return;
+    if (p.Annule === 'OUI') return;
+    if (classeOpt && String(p.Classe_Reelle) !== String(classeOpt) && !activeEnfantMap[p.ID_Enfant]) return;
+    if (!classeOpt && state.session.role !== 'RESPONSABLE' && String(p.Classe_Reelle) !== String(state.session.classeScope)) return;
+
+    const cid = p.ID_Enfant;
+    if (!byChild[cid]) byChild[cid] = { c1: null, c2: null };
+    if (p.Culte_Reel === '1er culte') {
+      byChild[cid].c1 = p;
+      set1.add(cid);
+      setUnique.add(cid);
+    } else if (p.Culte_Reel === '2e culte') {
+      byChild[cid].c2 = p;
+      set2.add(cid);
+      setUnique.add(cid);
+    }
+  });
+
+  return {
+    byChild,
+    set1,
+    set2,
+    setUnique,
+    count1: set1.size,
+    count2: set2.size,
+    countUnique: setUnique.size
+  };
+}
+
+async function togglePresence(childId, culte) {
+  const child = state.enfants.find((e) => e.ID === childId);
+  if (!child) return;
+
+  const dateDim = state.selectedDate;
+  const classeReelle = state.session.role === 'RESPONSABLE'
+    ? (normalizeClasse(child.Classe) || state.selectedClass)
+    : String(state.session.classeScope);
+
+  // Chercher une présence existante (même annulée) pour éviter tout doublon de ligne
+  let existing = state.presences.find((p) =>
+    p.ID_Enfant === childId &&
+    p.Date_Dimanche === dateDim &&
+    p.Culte_Reel === culte
+  );
+
+  const nowIso = new Date().toISOString();
+  let newAnnule = 'NON';
+
+  if (existing) {
+    newAnnule = existing.Annule === 'OUI' ? 'NON' : 'OUI';
+    existing.Annule = newAnnule;
+    existing.Classe_Reelle = classeReelle;
+    existing.Moniteur = state.session.moniteur;
+    existing.Horodatage_Saisie = nowIso;
+    await dbPut('presences', existing);
+  } else {
+    existing = sanitizePresence({
+      Presence_ID: genId('PRS'),
+      Date_Dimanche: dateDim,
+      ID_Enfant: childId,
+      Culte_Reel: culte,
+      Classe_Reelle: classeReelle,
+      Sexe: child.Sexe,
+      Moniteur: state.session.moniteur,
+      Horodatage_Saisie: nowIso,
+      Horodatage_Sync: '',
+      Source_Temp_ID: childId.startsWith('TEMP-') ? childId : '',
+      Annule: 'NON'
+    });
+    state.presences.push(existing);
+    await dbPut('presences', existing);
+  }
+
+  await queueOperation('MARK_PRESENCE', {
+    Presence_ID: existing.Presence_ID,
+    Date_Dimanche: existing.Date_Dimanche,
+    ID_Enfant: existing.ID_Enfant,
+    Culte_Reel: existing.Culte_Reel,
+    Classe_Reelle: existing.Classe_Reelle,
+    Moniteur: state.session.moniteur,
+    Horodatage_Saisie: existing.Horodatage_Saisie,
+    Annule: existing.Annule
+  });
+
+  showToast(newAnnule === 'NON'
+    ? fullName(child) + ' pointé(e) (' + culte + ')'
+    : 'Présence annulée pour ' + fullName(child));
+
+  renderCurrentView();
+}
+
+/* ---------- Modale Enfant (Création & Édition) ---------- */
+
+function openChildModal(options) {
+  const opts = options || {};
+  const editChild = opts.child || null;
+  const isAdmin = state.session.role === 'RESPONSABLE';
+  const defaultClass = isAdmin
+    ? (editChild ? normalizeClasse(editChild.Classe) : state.selectedClass)
+    : String(state.session.classeScope);
+  const activeCulte = opts.culte || (state.selectedSubTab === '2e culte' ? '2e culte' : '1er culte');
+
+  state.modalDupConfirmed = false;
+  $('cf-dup-warning').classList.add('hidden');
+  $('cf-error').classList.add('hidden');
+
+  if (editChild) {
+    $('child-modal-title').textContent = 'Modifier la fiche';
+    $('child-modal-sub').textContent = (editChild.ID.startsWith('TEMP-') ? 'En attente de synchronisation' : 'Fiche ' + editChild.ID) +
+      (editChild.Date_Inscription ? ' • Inscrit(e) le ' + formatShortDateFR(editChild.Date_Inscription) : '');
+    $('cf-id').value = editChild.ID;
+    $('cf-nom').value = editChild.Nom || '';
+    $('cf-postnom').value = editChild.Postnom || '';
+    $('cf-prenom').value = editChild.Prenom || '';
+    $('cf-sexe').value = normalizeSexe(editChild.Sexe) || '';
+    $('cf-classe').value = defaultClass || '1';
+    $('cf-classe').disabled = !isAdmin;
+    $('cf-culte').value = normalizeCulte(editChild.Culte_Habituel) || '1er culte';
+    $('cf-date-naiss').value = normalizeDateStr(editChild.Date_Naissance) || '';
+    $('cf-annee-naiss').value = editChild.Annee_Naissance || '';
+    $('cf-tuteur').value = editChild.Noms_Tuteur || '';
+    $('cf-tel-tuteur').value = editChild.Tel_Tuteur || '';
+    $('cf-quartier').value = editChild.Quartier || '';
+    $('cf-tel-enfant').value = editChild.Tel_Enfant || '';
+    $('cf-adresse').value = editChild.Adresse || '';
+    $('cf-famille').value = editChild.Famille || '';
+    $('cf-mark-present-wrap').classList.add('hidden');
+    $('cf-submit-btn').textContent = 'Enregistrer les modifications';
+  } else {
+    $('child-modal-title').textContent = 'Enregistrer un enfant';
+    $('child-modal-sub').textContent = classeLabel(defaultClass) + ' • ' + formatDateFR(state.selectedDate);
+    $('child-form').reset();
+    $('cf-id').value = '';
+    $('cf-classe').value = defaultClass || '1';
+    $('cf-classe').disabled = !isAdmin;
+    $('cf-culte').value = activeCulte;
+    $('cf-mark-present').checked = true;
+    $('cf-mark-culte').value = activeCulte;
+    $('cf-mark-present-text').textContent = 'Marquer présent(e) le ' + formatShortDateFR(state.selectedDate);
+    $('cf-mark-present-wrap').classList.remove('hidden');
+    $('cf-submit-btn').textContent = 'Enregistrer & Marquer présent';
+  }
+
+  $('child-modal').classList.remove('hidden');
+  setTimeout(() => $('cf-nom').focus(), 40);
+}
+
+function closeChildModal() {
+  $('child-modal').classList.add('hidden');
+  state.modalDupConfirmed = false;
+}
+
+function findPotentialDuplicates(nom, prenom, classe, excludeId) {
+  const nNom = normalizeText(nom);
+  const nPre = normalizeText(prenom);
+  if (!nNom) return [];
+  return getActiveEnfants(classe).filter((e) => {
+    if (excludeId && e.ID === excludeId) return false;
+    const eNom = normalizeText(e.Nom);
+    const ePre = normalizeText(e.Prenom);
+    if (eNom === nNom && (!nPre || !ePre || ePre === nPre)) return true;
+    if (nNom && nPre && normalizeText(e.Nom + ' ' + e.Prenom) === (nNom + ' ' + nPre)) return true;
+    return false;
+  });
+}
+
+async function handleChildFormSubmit(e) {
+  e.preventDefault();
+  const errBox = $('cf-error');
+  const dupBox = $('cf-dup-warning');
+  errBox.classList.add('hidden');
+
+  const editId = $('cf-id').value.trim();
+  const nom = $('cf-nom').value.trim().toUpperCase();
+  const postnom = $('cf-postnom').value.trim().toUpperCase();
+  const prenom = formatName($('cf-prenom').value);
+  const sexe = normalizeSexe($('cf-sexe').value);
+  const classe = state.session.role === 'RESPONSABLE'
+    ? normalizeClasse($('cf-classe').value)
+    : String(state.session.classeScope);
+  const culteHabituel = normalizeCulte($('cf-culte').value);
+  const dateNaiss = normalizeDateStr($('cf-date-naiss').value);
+  let anneeNaiss = $('cf-annee-naiss').value.trim();
+  if (!anneeNaiss && dateNaiss && /^\d{4}-/.test(dateNaiss)) {
+    anneeNaiss = dateNaiss.slice(0, 4);
+  }
+  const tuteur = $('cf-tuteur').value.trim();
+  const telTuteur = $('cf-tel-tuteur').value.trim();
+  const quartier = $('cf-quartier').value.trim();
+  const telEnfant = $('cf-tel-enfant').value.trim();
+  const adresse = $('cf-adresse').value.trim();
+  const famille = $('cf-famille').value.trim();
+
+  if (!nom && !prenom) {
+    errBox.textContent = 'Veuillez saisir au moins le nom ou le prénom de l’enfant.';
+    errBox.classList.remove('hidden');
+    return;
+  }
+  if (!sexe) {
+    errBox.textContent = 'Veuillez sélectionner le sexe (Fille ou Garçon).';
+    errBox.classList.remove('hidden');
+    return;
+  }
+  if (!culteHabituel) {
+    errBox.textContent = 'Veuillez sélectionner le culte habituel.';
+    errBox.classList.remove('hidden');
     return;
   }
 
-  state.syncing = true;
-  const syncBtn = $('btn-sync');
-  if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = '↻ ...'; }
-
-  try {
-    if (state.session.role === 'RESPONSABLE') {
-      apiPing().then((p) => {
-        if (p && p.ok && p.version) {
-          state.serverVersion = p.version;
-          dbPut('meta', { key: 'serverVersion', value: p.version });
-          if (state.currentView === 'admin') renderAdminView();
-        }
-      }).catch(() => {});
-    }
-
-    const res = await apiPost({
-      action: 'getData',
-      pin: state.session.pin,
-      moniteur: state.session.moniteur
-    });
-
-    if (!res.ok) {
-      if (res.error === 'PIN_INVALIDE') {
-        showToast('Votre code PIN a changé. Veuillez vous reconnecter.', 4500);
-        return;
-      }
-      if (!silent) showToast(res.message || 'Erreur de synchronisation.');
+  // Vérification douce d'un éventuel doublon lors d'une nouvelle inscription
+  if (!editId && !state.modalDupConfirmed) {
+    const dups = findPotentialDuplicates(nom, prenom, classe, null);
+    if (dups.length > 0) {
+      const names = dups.slice(0, 3).map((d) => fullName(d)).join(', ');
+      dupBox.innerHTML = '<strong>Vérification :</strong> un enfant portant un nom proche existe déjà dans cette classe (' + esc(names) + '). Clique à nouveau sur le bouton ci-dessous pour confirmer quand même cette inscription.';
+      dupBox.classList.remove('hidden');
+      state.modalDupConfirmed = true;
       return;
     }
+  }
 
-    state.enfants = res.enfants || [];
-    state.presences = res.presences || [];
-    state.suivis = res.suivis || [];
-    if (res.config) state.config = res.config;
-    state.lastSync = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const todayYmd = toLocalYMD(new Date());
 
-    await Promise.all([
-      dbReplaceAll('enfants', state.enfants),
-      dbReplaceAll('presences', state.presences),
-      dbReplaceAll('suivis', state.suivis),
-      dbPut('meta', { key: 'config', value: state.config }),
-      dbPut('meta', { key: 'lastSync', value: state.lastSync })
-    ]);
-    if (res.pins) await dbPut('meta', { key: 'pins', value: res.pins });
-    if (res.journalFusions) await dbReplaceAll('fusions', res.journalFusions);
+  if (editId) {
+    const rec = state.enfants.find((x) => x.ID === editId);
+    if (!rec) {
+      closeChildModal();
+      return;
+    }
+    const updatedFields = {
+      Nom: nom,
+      Postnom: postnom,
+      Prenom: prenom,
+      Tel_Enfant: telEnfant,
+      Noms_Tuteur: tuteur,
+      Tel_Tuteur: telTuteur,
+      Adresse: adresse,
+      Famille: famille,
+      Sexe: sexe,
+      Culte_Habituel: culteHabituel,
+      Quartier: quartier,
+      Date_Naissance: dateNaiss,
+      Annee_Naissance: anneeNaiss
+    };
+    if (state.session.role === 'RESPONSABLE') {
+      updatedFields.Classe = classe;
+    }
 
-    if (!silent) showToast('Données synchronisées.');
+    Object.assign(rec, updatedFields, { Maj_Le: nowIso });
+    await dbPut('enfants', rec);
+
+    await queueOperation('UPDATE_ENFANT', Object.assign({ ID: editId }, updatedFields));
+    closeChildModal();
+    showToast('Fiche mise à jour : ' + fullName(rec));
     renderCurrentView();
-  } catch (err) {
-    if (!silent) showToast('Connexion lente ou coupée : données locales conservées.');
-  } finally {
-    state.syncing = false;
-    if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '↻ Sync'; }
+  } else {
+    const tempId = genId('TEMP');
+    const newChild = sanitizeEnfant({
+      ID: tempId,
+      Nom: nom,
+      Postnom: postnom,
+      Prenom: prenom,
+      Tel_Enfant: telEnfant,
+      Noms_Tuteur: tuteur,
+      Tel_Tuteur: telTuteur,
+      Adresse: adresse,
+      Famille: famille,
+      Sexe: sexe,
+      Culte_Habituel: culteHabituel,
+      Classe: classe,
+      Quartier: quartier,
+      Date_Naissance: dateNaiss,
+      Annee_Naissance: anneeNaiss,
+      Date_Inscription: todayYmd,
+      Statut: 'Actif',
+      Fusionne_Vers: '',
+      Cree_Par: state.session.moniteur,
+      Maj_Le: nowIso,
+      Temp_ID: tempId
+    });
+
+    state.enfants.push(newChild);
+    await dbPut('enfants', newChild);
+
+    await queueOperation('CREATE_ENFANT', {
+      Temp_ID: tempId,
+      Nom: newChild.Nom,
+      Postnom: newChild.Postnom,
+      Prenom: newChild.Prenom,
+      Tel_Enfant: newChild.Tel_Enfant,
+      Noms_Tuteur: newChild.Noms_Tuteur,
+      Tel_Tuteur: newChild.Tel_Tuteur,
+      Adresse: newChild.Adresse,
+      Famille: newChild.Famille,
+      Sexe: newChild.Sexe,
+      Culte_Habituel: newChild.Culte_Habituel,
+      Classe: newChild.Classe,
+      Quartier: newChild.Quartier,
+      Date_Naissance: newChild.Date_Naissance,
+      Annee_Naissance: newChild.Annee_Naissance,
+      Date_Inscription: newChild.Date_Inscription,
+      Cree_Par: state.session.moniteur
+    });
+
+    const markPresent = $('cf-mark-present').checked;
+    if (markPresent) {
+      const markCulte = normalizeCulte($('cf-mark-culte').value) || culteHabituel;
+      const pres = sanitizePresence({
+        Presence_ID: genId('PRS'),
+        Date_Dimanche: state.selectedDate,
+        ID_Enfant: tempId,
+        Culte_Reel: markCulte,
+        Classe_Reelle: classe,
+        Sexe: newChild.Sexe,
+        Moniteur: state.session.moniteur,
+        Horodatage_Saisie: nowIso,
+        Horodatage_Sync: '',
+        Source_Temp_ID: tempId,
+        Annule: 'NON'
+      });
+      state.presences.push(pres);
+      await dbPut('presences', pres);
+
+      await queueOperation('MARK_PRESENCE', {
+        Presence_ID: pres.Presence_ID,
+        Date_Dimanche: pres.Date_Dimanche,
+        ID_Enfant: tempId,
+        Culte_Reel: pres.Culte_Reel,
+        Classe_Reelle: pres.Classe_Reelle,
+        Moniteur: state.session.moniteur,
+        Horodatage_Saisie: pres.Horodatage_Saisie,
+        Annule: 'NON'
+      });
+    }
+
+    state.selectedClass = classe;
+    closeChildModal();
+    showToast(markPresent
+      ? fullName(newChild) + ' inscrit(e) et marqué(e) présent(e) !'
+      : fullName(newChild) + ' inscrit(e) !');
+    renderCurrentView();
   }
 }
 
@@ -433,6 +1055,10 @@ function enterApp() {
   $('app-screen').classList.remove('hidden');
 
   const isAdmin = state.session.role === 'RESPONSABLE';
+  state.selectedClass = isAdmin
+    ? (normalizeClasse(state.selectedClass) || '1')
+    : String(state.session.classeScope);
+
   const brandTitle = state.config.nomEcodim || 'ECODIM MINENFANT, Paroisse de Limete';
   $('top-brand-title').textContent = brandTitle;
   document.title = brandTitle;
@@ -460,6 +1086,17 @@ function setView(viewName) {
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
+function openClassShortcut(classe, subTab) {
+  if (state.session.role === 'RESPONSABLE') {
+    state.selectedClass = String(classe);
+  } else {
+    state.selectedClass = String(state.session.classeScope);
+  }
+  if (subTab) state.selectedSubTab = subTab;
+  state.searchQuery = '';
+  setView('classes');
+}
+
 function updateNavHighlight() {
   document.querySelectorAll('[data-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === state.currentView);
@@ -470,40 +1107,32 @@ function renderCurrentView() {
   switch (state.currentView) {
     case 'home': renderHome(); break;
     case 'classes': renderClassesView(); break;
-    case 'alerts': renderSimpleView('Suivi des absences', 'La liste des enfants à contacter après plusieurs absences sera disponible prochainement.'); break;
-    case 'duplicates': renderSimpleView('Gestion des doublons', 'L’outil de vérification et de fusion des fiches en double sera disponible prochainement.'); break;
+    case 'alerts': renderSimpleView('Suivi des absences', 'La liste des enfants à contacter après plusieurs absences sera disponible à la prochaine étape.'); break;
+    case 'duplicates': renderSimpleView('Gestion des doublons', 'L’outil de détection et de fusion des fiches en double sera disponible à la prochaine étape.'); break;
     case 'reports': renderSimpleView('Bilans & Statistiques', 'Les bilans par culte, par classe et par période seront disponibles prochainement.'); break;
     case 'admin': renderAdminView(); break;
     default: renderHome();
   }
 }
 
-function getScopedEnfants() {
-  const actifs = state.enfants.filter((e) => e.Statut !== 'FUSIONNE' && e.Statut !== 'Archive' && e.Statut !== 'Supprime');
-  if (state.session.role === 'RESPONSABLE') return actifs;
-  return actifs.filter((e) => String(e.Classe) === String(state.session.classeScope));
-}
-
-function getScopedPresences() {
-  const active = state.presences.filter((p) => String(p.Annule || '').toUpperCase() !== 'OUI');
-  if (state.session.role === 'RESPONSABLE') return active;
-  return active.filter((p) => String(p.Classe_Reelle) === String(state.session.classeScope));
-}
+/* ---------- Vue Accueil ---------- */
 
 function buildClassCardsHtml(classesToShow) {
   const singleClass = classesToShow.length === 1 ? ' single-class' : '';
   const items = classesToShow.map((c) => {
-    const nb = state.enfants.filter((e) => String(e.Classe) === c && e.Statut === 'Actif').length;
+    const nb = getActiveEnfants(c).length;
+    const pStats = getPresenceMapForDate(state.selectedDate, c);
     return `
       <div class="class-card">
-        <div class="class-card-head">
+        <div class="class-card-head" data-open-class="${esc(c)}" data-open-tab="1er culte">
           <span class="class-card-title">${esc(classeLabel(c))}</span>
           <span class="pill pill-neutral">${nb} inscrit${nb > 1 ? 's' : ''}</span>
+          <span class="class-card-meta">${pStats.countUnique} présent${pStats.countUnique > 1 ? 's' : ''} le ${esc(formatShortDateFR(state.selectedDate))}</span>
         </div>
         <div class="chip-row">
-          <span class="chip">1er culte</span>
-          <span class="chip">2e culte</span>
-          <span class="chip chip-gen">Générale</span>
+          <button type="button" class="chip-btn" data-open-class="${esc(c)}" data-open-tab="1er culte">1er culte (${pStats.count1})</button>
+          <button type="button" class="chip-btn" data-open-class="${esc(c)}" data-open-tab="2e culte">2e culte (${pStats.count2})</button>
+          <button type="button" class="chip-btn chip-gen" data-open-class="${esc(c)}" data-open-tab="generale">Générale (${pStats.countUnique})</button>
         </div>
       </div>`;
   }).join('');
@@ -513,8 +1142,8 @@ function buildClassCardsHtml(classesToShow) {
 function renderHome() {
   const isAdmin = state.session.role === 'RESPONSABLE';
   const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
-  const enfantsCount = getScopedEnfants().length;
-  const presencesCount = getScopedPresences().length;
+  const enfantsCount = getActiveEnfants(null).length;
+  const pSummary = getPresenceMapForDate(state.selectedDate, null);
   const displayName = formatName(state.session.moniteur);
 
   const installBlock = (!isStandalone() && state.deferredInstallPrompt)
@@ -532,8 +1161,8 @@ function renderHome() {
         <div>
           <h2>Bienvenue, ${esc(displayName)}</h2>
           <p>${isAdmin
-            ? 'Toutes les classes • Dimanche en cours'
-            : esc(classeLabel(state.session.classeScope)) + ' • Dimanche en cours'}</p>
+            ? 'Toutes les classes • ' + esc(formatDateFR(state.selectedDate))
+            : esc(classeLabel(state.session.classeScope)) + ' • ' + esc(formatDateFR(state.selectedDate))}</p>
         </div>
         <span id="hero-pending-pill" class="pill pill-hero">${state.outbox.length > 0 ? state.outbox.length + ' en attente' : 'À jour'}</span>
       </div>
@@ -543,14 +1172,17 @@ function renderHome() {
       <div class="kpi-card">
         <div class="kpi-label">Enfants inscrits</div>
         <div class="kpi-value">${enfantsCount}</div>
+        <div class="kpi-sub">${isAdmin ? 'Sur les 5 classes' : esc(classeLabel(state.session.classeScope))}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Présents (1er &amp; 2e culte)</div>
-        <div class="kpi-value">${presencesCount}</div>
+        <div class="kpi-label">Présents du dimanche</div>
+        <div class="kpi-value">${pSummary.countUnique}</div>
+        <div class="kpi-sub">1er culte : ${pSummary.count1} • 2e culte : ${pSummary.count2}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">En attente de synchronisation</div>
         <div class="kpi-value">${state.outbox.length}</div>
+        <div class="kpi-sub">${state.outbox.length > 0 ? 'Sera envoyé dès connexion' : 'Tout est synchronisé'}</div>
       </div>
     </div>
 
@@ -561,6 +1193,12 @@ function renderHome() {
 
     ${installBlock}
   `;
+
+  $('view-container').querySelectorAll('[data-open-class]').forEach((el) => {
+    el.addEventListener('click', () => {
+      openClassShortcut(el.dataset.openClass, el.dataset.openTab);
+    });
+  });
 
   const installBtn = $('btn-install-pwa');
   if (installBtn && state.deferredInstallPrompt) {
@@ -573,19 +1211,366 @@ function renderHome() {
   }
 }
 
+/* ---------- Vue Classes (Étape 3) ---------- */
+
 function renderClassesView() {
   const isAdmin = state.session.role === 'RESPONSABLE';
-  const classesToShow = isAdmin ? ['1', '2', '3', '4', '5'] : [String(state.session.classeScope)];
-  $('view-container').innerHTML = `
-    <div class="card card-centered">
-      <h3>${isAdmin ? 'Les 5 classes' : 'Votre classe déverrouillée'}</h3>
-      <p class="card-subtitle">
-        La liste des enfants, l’inscription rapide et l’appel par culte (1er culte, 2e culte et Générale) seront disponibles ici prochainement.
-      </p>
-      ${buildClassCardsHtml(classesToShow)}
+  const currentClass = isAdmin ? (normalizeClasse(state.selectedClass) || '1') : String(state.session.classeScope);
+  state.selectedClass = currentClass;
+
+  const classEnfants = getActiveEnfants(currentClass);
+  const pStats = getPresenceMapForDate(state.selectedDate, currentClass);
+  const todaySunday = getMostRecentSunday();
+  const isCurrentSunday = state.selectedDate === todaySunday;
+  const canGoNext = shiftDays(state.selectedDate, 7) <= toLocalYMD(new Date());
+
+  // Sélecteur des 5 classes pour le Responsable
+  const classSelectorHtml = isAdmin
+    ? `<div class="class-selector">
+         ${['1', '2', '3', '4', '5'].map((c) => `
+           <button type="button" class="class-pill-btn ${c === currentClass ? 'active' : ''}" data-select-class="${c}">
+             ${esc(classeLabel(c))}
+           </button>`).join('')}
+       </div>`
+    : `<div class="class-selector">
+         <span class="class-pill-btn active" style="cursor:default;">${esc(classeLabel(currentClass))}</span>
+       </div>`;
+
+  // Barre de sélection du dimanche
+  const sundayBarHtml = `
+    <div class="sunday-bar">
+      <button id="btn-prev-sunday" type="button" class="sunday-nav-btn" title="Dimanche précédent">‹</button>
+      <div class="sunday-center">
+        <div class="sunday-title">
+          <span>${esc(formatDateFR(state.selectedDate))}</span>
+          ${isCurrentSunday ? '<span class="pill pill-online">Ce dimanche</span>' : ''}
+        </div>
+        <div class="sunday-actions">
+          <label class="date-picker-label">
+            Choisir une autre date
+            <input id="sunday-date-input" type="date" class="date-picker-hidden" value="${esc(state.selectedDate)}" max="${esc(toLocalYMD(new Date()))}">
+          </label>
+          ${!isCurrentSunday ? '<button id="btn-today-sunday" type="button" class="link-btn" style="font-size:0.76rem;padding:0;">Revenir à ce dimanche</button>' : ''}
+        </div>
+      </div>
+      <button id="btn-next-sunday" type="button" class="sunday-nav-btn" title="Dimanche suivant" ${canGoNext ? '' : 'disabled'}>›</button>
     </div>
   `;
+
+  // 3 sous-onglets : 1er culte | 2e culte | Générale
+  const subtabsHtml = `
+    <div class="subtabs-bar" role="tablist">
+      <button type="button" class="subtab-btn ${state.selectedSubTab === '1er culte' ? 'active' : ''}" data-subtab="1er culte">
+        <span>1er culte</span><span class="subtab-count">${pStats.count1}</span>
+      </button>
+      <button type="button" class="subtab-btn ${state.selectedSubTab === '2e culte' ? 'active' : ''}" data-subtab="2e culte">
+        <span>2e culte</span><span class="subtab-count">${pStats.count2}</span>
+      </button>
+      <button type="button" class="subtab-btn ${state.selectedSubTab === 'generale' ? 'active' : ''}" data-subtab="generale">
+        <span>Générale</span><span class="subtab-count">${pStats.countUnique}</span>
+      </button>
+    </div>
+  `;
+
+  const bodyHtml = state.selectedSubTab === 'generale'
+    ? buildGeneraleContentHtml(classEnfants, pStats)
+    : buildCulteContentHtml(classEnfants, pStats, state.selectedSubTab);
+
+  $('view-container').innerHTML = `
+    ${classSelectorHtml}
+    ${sundayBarHtml}
+    ${subtabsHtml}
+    <div class="card">
+      ${bodyHtml}
+    </div>
+  `;
+
+  bindClassesEvents();
 }
+
+function countGender(enfantsList) {
+  let g = 0, f = 0;
+  enfantsList.forEach((e) => {
+    if (e.Sexe === 'M') g++;
+    else if (e.Sexe === 'F') f++;
+  });
+  return { g, f };
+}
+
+function matchesSearch(enfant, normQuery) {
+  if (!normQuery) return true;
+  const hay = normalizeText([
+    enfant.Nom, enfant.Postnom, enfant.Prenom,
+    enfant.Noms_Tuteur, enfant.Tel_Tuteur, enfant.Quartier, enfant.ID
+  ].join(' '));
+  return hay.includes(normQuery);
+}
+
+function buildCulteContentHtml(classEnfants, pStats, culte) {
+  const otherCulte = culte === '1er culte' ? '2e culte' : '1er culte';
+  const presentSet = culte === '1er culte' ? pStats.set1 : pStats.set2;
+  const otherSet = culte === '1er culte' ? pStats.set2 : pStats.set1;
+  const presentChildren = classEnfants.filter((e) => presentSet.has(e.ID));
+  const gf = countGender(presentChildren);
+
+  const normQ = normalizeText(state.searchQuery);
+  let filtered = classEnfants.filter((e) => {
+    if (normQ) return matchesSearch(e, normQ);
+    if (state.culteFilter === 'habituels') {
+      return e.Culte_Habituel === culte || presentSet.has(e.ID);
+    }
+    if (state.culteFilter === 'presents') return presentSet.has(e.ID);
+    if (state.culteFilter === 'non_pointes') return !presentSet.has(e.ID) && e.Culte_Habituel === culte;
+    return true; // 'tous'
+  });
+
+  // Mettre les présents ou habituels dans un ordre alphabétique propre
+  const listHtml = filtered.length === 0
+    ? `<div class="empty-state">
+         <p>${classEnfants.length === 0
+           ? 'Aucun enfant n’est encore inscrit dans cette classe.'
+           : 'Aucun enfant ne correspond à ce filtre.'}</p>
+         <button type="button" class="btn btn-accent btn-sm" data-action="open-create">+ Enregistrer &amp; Marquer présent</button>
+       </div>`
+    : `<div class="child-list">
+         ${filtered.map((e) => {
+           const isPres = presentSet.has(e.ID);
+           const isOtherPres = otherSet.has(e.ID);
+           const isVisitor = e.Culte_Habituel !== culte;
+           const metaParts = [];
+           if (e.Sexe) metaParts.push(e.Sexe === 'F' ? 'Fille' : 'Garçon');
+           if (e.Annee_Naissance) metaParts.push('Né(e) ' + esc(e.Annee_Naissance));
+           if (e.Noms_Tuteur) metaParts.push(esc(e.Noms_Tuteur));
+           if (e.Quartier) metaParts.push(esc(e.Quartier));
+
+           return `
+             <div class="child-row ${isPres ? 'is-present' : ''}">
+               <div class="child-left">
+                 <div class="child-avatar ${e.Sexe === 'F' ? 'sex-f' : 'sex-m'}">${esc(getInitials(e))}</div>
+                 <div class="child-info">
+                   <div class="child-name">${esc(fullName(e))}</div>
+                   <div class="child-meta">
+                     ${metaParts.length ? '<span>' + metaParts.join(' • ') + '</span>' : ''}
+                     ${isVisitor ? '<span class="tag tag-other">Habituel : ' + esc(e.Culte_Habituel) + '</span>' : ''}
+                     ${isOtherPres ? '<span class="tag tag-both">Déjà au ' + (otherCulte === '1er culte' ? '1er' : '2e') + '</span>' : ''}
+                   </div>
+                 </div>
+               </div>
+               <div class="child-actions">
+                 <button type="button" class="present-btn ${isPres ? 'active' : ''}" data-toggle-presence="${esc(e.ID)}" data-culte="${esc(culte)}">
+                   ${isPres ? 'Présent ✓' : 'Pointer'}
+                 </button>
+                 <button type="button" class="edit-btn" title="Voir / modifier la fiche" data-edit-child="${esc(e.ID)}">✎</button>
+               </div>
+             </div>`;
+         }).join('')}
+       </div>`;
+
+  return `
+    <div class="summary-strip">
+      <div class="summary-stats">
+        <span class="stat-chip stat-chip-strong">Présents (${esc(culte)}) : ${presentSet.size}</span>
+        <span class="stat-chip">Garçons : ${gf.g}</span>
+        <span class="stat-chip">Filles : ${gf.f}</span>
+      </div>
+      <button type="button" class="btn btn-accent btn-sm" data-action="open-create">+ Enregistrer &amp; Marquer présent</button>
+    </div>
+
+    <div class="toolbar">
+      <input id="class-search-input" type="search" class="search-input" placeholder="Rechercher un enfant (toute la classe)..." value="${esc(state.searchQuery)}">
+      <div class="filter-pills">
+        <button type="button" class="filter-pill ${state.culteFilter === 'habituels' ? 'active' : ''}" data-culte-filter="habituels">Habituels</button>
+        <button type="button" class="filter-pill ${state.culteFilter === 'tous' ? 'active' : ''}" data-culte-filter="tous">Toute la classe</button>
+        <button type="button" class="filter-pill ${state.culteFilter === 'presents' ? 'active' : ''}" data-culte-filter="presents">Présents</button>
+        <button type="button" class="filter-pill ${state.culteFilter === 'non_pointes' ? 'active' : ''}" data-culte-filter="non_pointes">Non pointés</button>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+}
+
+function buildGeneraleContentHtml(classEnfants, pStats) {
+  const uniqueChildren = classEnfants.filter((e) => pStats.setUnique.has(e.ID));
+  const gf = countGender(uniqueChildren);
+  const normQ = normalizeText(state.searchQuery);
+
+  const sourceList = state.generaleFilter === 'inscrits' ? classEnfants : uniqueChildren;
+  const filtered = sourceList.filter((e) => matchesSearch(e, normQ));
+
+  const listHtml = filtered.length === 0
+    ? `<div class="empty-state">
+         <p>${state.generaleFilter === 'presents'
+           ? 'Aucun enfant n’a encore été pointé présent pour ce dimanche.'
+           : 'Aucun enfant trouvé.'}</p>
+         <button type="button" class="btn btn-accent btn-sm" data-action="open-create">+ Enregistrer &amp; Marquer présent</button>
+       </div>`
+    : `<div class="child-list">
+         ${filtered.map((e) => {
+           const has1 = pStats.set1.has(e.ID);
+           const has2 = pStats.set2.has(e.ID);
+           let badgeHtml = '<span class="tag tag-absent">Absent</span>';
+           if (has1 && has2) badgeHtml = '<span class="tag tag-both">1er &amp; 2e</span>';
+           else if (has1) badgeHtml = '<span class="tag tag-1er">1er</span>';
+           else if (has2) badgeHtml = '<span class="tag tag-2e">2e</span>';
+
+           const metaParts = [];
+           if (e.Sexe) metaParts.push(e.Sexe === 'F' ? 'Fille' : 'Garçon');
+           if (e.Annee_Naissance) metaParts.push('Né(e) ' + esc(e.Annee_Naissance));
+           if (e.Noms_Tuteur) metaParts.push(esc(e.Noms_Tuteur));
+           if (e.Tel_Tuteur) metaParts.push(esc(e.Tel_Tuteur));
+
+           return `
+             <div class="child-row ${(has1 || has2) ? 'is-present' : ''}">
+               <div class="child-left">
+                 <div class="child-avatar ${e.Sexe === 'F' ? 'sex-f' : 'sex-m'}">${esc(getInitials(e))}</div>
+                 <div class="child-info">
+                   <div class="child-name">${esc(fullName(e))}</div>
+                   <div class="child-meta">
+                     ${metaParts.length ? '<span>' + metaParts.join(' • ') + '</span>' : ''}
+                   </div>
+                 </div>
+               </div>
+               <div class="child-actions">
+                 ${badgeHtml}
+                 <button type="button" class="edit-btn" title="Voir / modifier la fiche" data-edit-child="${esc(e.ID)}">✎</button>
+               </div>
+             </div>`;
+         }).join('')}
+       </div>`;
+
+  return `
+    <div class="summary-strip">
+      <div class="summary-stats">
+        <span class="stat-chip stat-chip-strong">Total uniques : ${pStats.countUnique}</span>
+        <span class="stat-chip">1er culte : ${pStats.count1}</span>
+        <span class="stat-chip">2e culte : ${pStats.count2}</span>
+        <span class="stat-chip">G : ${gf.g} • F : ${gf.f}</span>
+      </div>
+      <button type="button" class="btn btn-accent btn-sm" data-action="open-create">+ Enregistrer &amp; Marquer présent</button>
+    </div>
+
+    <div class="toolbar">
+      <input id="class-search-input" type="search" class="search-input" placeholder="Rechercher un nom dans la classe..." value="${esc(state.searchQuery)}">
+      <div class="filter-pills">
+        <button type="button" class="filter-pill ${state.generaleFilter === 'presents' ? 'active' : ''}" data-gen-filter="presents">Présents du dimanche (${pStats.countUnique})</button>
+        <button type="button" class="filter-pill ${state.generaleFilter === 'inscrits' ? 'active' : ''}" data-gen-filter="inscrits">Tous les inscrits (${classEnfants.length})</button>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+}
+
+function bindClassesEvents() {
+  const root = $('view-container');
+
+  root.querySelectorAll('[data-select-class]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedClass = btn.dataset.selectClass;
+      state.searchQuery = '';
+      renderClassesView();
+    });
+  });
+
+  const prevBtn = $('btn-prev-sunday');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      state.selectedDate = shiftDays(state.selectedDate, -7);
+      renderClassesView();
+    });
+  }
+
+  const nextBtn = $('btn-next-sunday');
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      const next = shiftDays(state.selectedDate, 7);
+      if (next <= toLocalYMD(new Date())) {
+        state.selectedDate = next;
+        renderClassesView();
+      }
+    });
+  }
+
+  const todayBtn = $('btn-today-sunday');
+  if (todayBtn) {
+    todayBtn.addEventListener('click', () => {
+      state.selectedDate = getMostRecentSunday();
+      renderClassesView();
+    });
+  }
+
+  const dateInput = $('sunday-date-input');
+  if (dateInput) {
+    dateInput.addEventListener('change', (e) => {
+      const val = normalizeDateStr(e.target.value);
+      if (!val) return;
+      const d = parseLocalYMD(val);
+      if (d.getDay() !== 0) {
+        const snapped = getMostRecentSunday(d);
+        state.selectedDate = snapped;
+        showToast('Positionné sur le dimanche ' + formatShortDateFR(snapped));
+      } else {
+        state.selectedDate = val;
+      }
+      renderClassesView();
+    });
+  }
+
+  root.querySelectorAll('[data-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedSubTab = btn.dataset.subtab;
+      renderClassesView();
+    });
+  });
+
+  root.querySelectorAll('[data-culte-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.culteFilter = btn.dataset.culteFilter;
+      renderClassesView();
+    });
+  });
+
+  root.querySelectorAll('[data-gen-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.generaleFilter = btn.dataset.genFilter;
+      renderClassesView();
+    });
+  });
+
+  const searchInp = $('class-search-input');
+  if (searchInp) {
+    searchInp.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderClassesView();
+      const restored = $('class-search-input');
+      if (restored) {
+        restored.focus();
+        try { restored.setSelectionRange(pos, pos); } catch (err) {}
+      }
+    });
+  }
+
+  root.querySelectorAll('[data-action="open-create"]').forEach((btn) => {
+    btn.addEventListener('click', () => openChildModal());
+  });
+
+  root.querySelectorAll('[data-toggle-presence]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      togglePresence(btn.dataset.togglePresence, btn.dataset.culte);
+    });
+  });
+
+  root.querySelectorAll('[data-edit-child]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const child = state.enfants.find((e) => e.ID === btn.dataset.editChild);
+      if (child) openChildModal({ child });
+    });
+  });
+}
+
+/* ---------- Autres vues ---------- */
 
 function renderSimpleView(title, description) {
   $('view-container').innerHTML = `
@@ -600,6 +1585,14 @@ function renderAdminView() {
   if (!state.session || state.session.role !== 'RESPONSABLE') {
     return renderHome();
   }
+  const erroredOps = state.outbox.filter((op) => op.lastError);
+  const outboxWarningHtml = erroredOps.length > 0
+    ? `<div class="alert-box alert-warn" style="margin-top:14px;">
+         <strong>${erroredOps.length} opération(s) en attente avec erreur :</strong><br>
+         ${erroredOps.slice(0, 3).map((op) => esc(op.type + ' : ' + op.lastError)).join('<br>')}
+       </div>`
+    : '';
+
   $('view-container').innerHTML = `
     <div class="card card-centered">
       <h3>Administration</h3>
@@ -624,21 +1617,27 @@ function renderAdminView() {
           <strong style="color:${state.swActive ? '#3D5A3E' : '#8A5A1E'};">${state.swActive ? 'Actif' : 'Initialisation...'}</strong>
         </div>
         <div class="status-row">
+          <span>Saisies en attente</span>
+          <strong>${state.outbox.length}</strong>
+        </div>
+        <div class="status-row">
           <span>Dernière synchronisation</span>
           <strong>${esc(formatDateTime(state.lastSync))}</strong>
         </div>
       </div>
-      <div style="margin-top:14px;">
+      ${outboxWarningHtml}
+      <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px;">
         <button id="admin-ping-btn" type="button" class="btn btn-outline btn-sm">Tester la connexion au serveur</button>
-        <div id="admin-ping-result" class="alert-box hidden"></div>
+        <button id="admin-sync-btn" type="button" class="btn btn-accent btn-sm">Forcer la synchronisation</button>
       </div>
+      <div id="admin-ping-result" class="alert-box hidden"></div>
     </div>
   `;
 
   const pingBtn = $('admin-ping-btn');
-  if (pingBtn) {
-    pingBtn.addEventListener('click', handleAdminPingTest);
-  }
+  if (pingBtn) pingBtn.addEventListener('click', handleAdminPingTest);
+  const syncBtn = $('admin-sync-btn');
+  if (syncBtn) syncBtn.addEventListener('click', () => syncAll(false));
 }
 
 /* ---------- Initialisation ---------- */
@@ -672,7 +1671,36 @@ async function init() {
     $('toggle-pin-btn').textContent = isPwd ? 'Cacher' : 'Voir';
   });
   $('btn-logout').addEventListener('click', handleLogout);
-  $('btn-sync').addEventListener('click', () => syncFromServer(false));
+  $('btn-sync').addEventListener('click', () => syncAll(false));
+
+  // Modale enfant
+  $('child-form').addEventListener('submit', handleChildFormSubmit);
+  $('child-modal-close').addEventListener('click', closeChildModal);
+  $('cf-cancel-btn').addEventListener('click', closeChildModal);
+  $('child-modal').addEventListener('click', (e) => {
+    if (e.target === $('child-modal')) closeChildModal();
+  });
+  $('cf-date-naiss').addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val && /^\d{4}-/.test(val)) {
+      $('cf-annee-naiss').value = val.slice(0, 4);
+    }
+  });
+  $('cf-mark-present').addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    $('cf-mark-culte').disabled = !checked;
+    $('cf-submit-btn').textContent = checked ? 'Enregistrer & Marquer présent' : 'Enregistrer l’enfant';
+  });
+  $('cf-culte').addEventListener('change', (e) => {
+    if (!$('cf-id').value) {
+      $('cf-mark-culte').value = e.target.value;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('child-modal').classList.contains('hidden')) {
+      closeChildModal();
+    }
+  });
 
   [$('top-nav'), $('bottom-nav')].forEach((nav) => {
     if (!nav) return;
@@ -685,7 +1713,7 @@ async function init() {
   window.addEventListener('online', () => {
     updateNetworkUI();
     showToast('Connexion rétablie.');
-    if (state.session) syncFromServer(true);
+    if (state.session) syncAll(true);
   });
   window.addEventListener('offline', () => {
     updateNetworkUI();
@@ -708,7 +1736,7 @@ async function init() {
 
   if (state.session) {
     enterApp();
-    if (navigator.onLine) syncFromServer(true);
+    if (navigator.onLine) syncAll(true);
   } else if (state.lastAccount && state.lastAccount.moniteur) {
     $('login-moniteur').value = state.lastAccount.moniteur;
   }
