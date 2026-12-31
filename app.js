@@ -1,13 +1,13 @@
 /* ============================================================
  * ECODIM, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 6 (v2.7.1)
+ * Application PWA — Étape 6 (v2.7.2)
  * Inscription, Présences, Alertes, Doublons, Bilans & Admin
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.7.1';
+const PWA_VERSION = '2.7.2';
 
 const state = {
   db: null,
@@ -2172,7 +2172,7 @@ function countGender(enfantsList) {
     if (e.Sexe === 'M') g++;
     else if (e.Sexe === 'F') f++;
   });
-  return { g, f };
+  return { g, f, garcons: g, filles: f };
 }
 
 function matchesSearch(enfant, normQuery) {
