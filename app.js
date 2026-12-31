@@ -1,19 +1,19 @@
 /* ============================================================
- * ECODIM MINENFANT, Paroisse de Limete — ECC 3e CBCA
- * Application PWA — Étape 4 (v2.5.0)
+ * ECODIM, Paroisse de Limete — ECC 3e CBCA
+ * Application PWA — Étape 4 (v2.5.1)
  * Inscription, Présences, Alertes d’absences & Suivi des appels
  * ============================================================ */
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbw_KaAokN-XCRA8_Hdri_Wxh-WMgHo0ZHV1IDkOpFAmYUwnHTKB2z1KnedZLPjaM9szyQ/exec';
 const DB_NAME = 'ecodim_minenfant_db';
 const DB_VERSION = 1;
-const PWA_VERSION = '2.5.0';
+const PWA_VERSION = '2.5.1';
 
 const state = {
   db: null,
   session: null,
   lastAccount: null,
-  config: { nomEcodim: 'ECODIM MINENFANT, Paroisse de Limete', seuilOrange: 2, seuilRouge: 3 },
+  config: { nomEcodim: 'ECODIM, Paroisse de Limete', seuilOrange: 2, seuilRouge: 3 },
   enfants: [],
   presences: [],
   suivis: [],
@@ -277,7 +277,8 @@ function buildWhatsAppUrl(enfant, phoneInfo, absencesCount) {
   } else {
     absenceText = 'Nous prenons des nouvelles de ' + childLabel + ' (' + classe + ')';
   }
-  const msg = salutation + ' ici ' + moniteur + ' de l’ECODIM MINENFANT (Paroisse de Limete — ECC 3ᵉ CBCA). ' +
+  const nomEcodim = state.config.nomEcodim || 'ECODIM, Paroisse de Limete';
+  const msg = salutation + ' ici ' + moniteur + ' de l’' + nomEcodim + ' (ECC 3ᵉ CBCA). ' +
     absenceText + ' et nous voulions prendre de ses nouvelles. Que Dieu vous bénisse !';
   return 'https://wa.me/' + phoneInfo.wa + '?text=' + encodeURIComponent(msg);
 }
@@ -408,12 +409,15 @@ async function apiPost(payload) {
 
 function updateNetworkUI() {
   const online = navigator.onLine;
+  const label = online ? 'En ligne' : 'Hors ligne';
   ['login-net-pill', 'top-net-pill'].forEach((id) => {
     const el = $(id);
     if (!el) return;
     el.classList.remove('pill-online', 'pill-offline');
     el.classList.add(online ? 'pill-online' : 'pill-offline');
-    el.innerHTML = '<span class="pill-dot"></span><span>' + (online ? 'En ligne' : 'Hors ligne') + '</span>';
+    el.title = label;
+    el.setAttribute('aria-label', label);
+    el.innerHTML = '<span class="pill-dot"></span><span class="pill-label">' + label + '</span>';
   });
 
   const count = state.outbox.length;
@@ -443,7 +447,12 @@ async function loadLocalState() {
   ]);
   state.session = sessRec ? sessRec.value : null;
   state.lastAccount = lastRec ? lastRec.value : null;
-  if (cfgRec && cfgRec.value) state.config = cfgRec.value;
+  if (cfgRec && cfgRec.value) {
+    state.config = cfgRec.value;
+    if (state.config.nomEcodim && /minenfant/i.test(state.config.nomEcodim)) {
+      state.config.nomEcodim = state.config.nomEcodim.replace(/\s*minenfant/ig, '').replace(/\s+,/g, ',').trim();
+    }
+  }
   state.lastSync = syncRec ? syncRec.value : null;
   state.serverVersion = verRec ? verRec.value : null;
   state.enfants = enfants.map(sanitizeEnfant);
@@ -615,7 +624,7 @@ async function syncAll(silent) {
         state.enfants = (res.enfants || []).map(sanitizeEnfant);
         state.presences = (res.presences || []).map(sanitizePresence);
         state.suivis = (res.suivis || []).map(sanitizeSuivi);
-        if (res.config) state.config = res.config;
+        if (res.config) { state.config = res.config; updateHeaderBranding(); }
         state.lastSync = new Date().toISOString();
 
         await Promise.all([
@@ -1842,6 +1851,13 @@ function bindAlertsEvents() {
 
 /* ---------- Navigation & Affichage ---------- */
 
+function updateHeaderBranding() {
+  const brandTitle = state.config.nomEcodim || 'ECODIM, Paroisse de Limete';
+  const titleEl = $('top-brand-title');
+  if (titleEl) titleEl.textContent = brandTitle;
+  document.title = brandTitle;
+}
+
 function enterApp() {
   $('login-screen').classList.add('hidden');
   $('app-screen').classList.remove('hidden');
@@ -1856,9 +1872,7 @@ function enterApp() {
     state.alertClassFilter = 'ALL';
   }
 
-  const brandTitle = state.config.nomEcodim || 'ECODIM MINENFANT, Paroisse de Limete';
-  $('top-brand-title').textContent = brandTitle;
-  document.title = brandTitle;
+  updateHeaderBranding();
   $('top-brand-sub').textContent = isAdmin
     ? 'ECC 3ᵉ CBCA • Responsable'
     : 'ECC 3ᵉ CBCA • ' + classeLabel(state.session.classeScope);

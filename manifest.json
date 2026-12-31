@@ -1,7 +1,7 @@
 {
-  "name": "ECODIM MINENFANT, Paroisse de Limete",
+  "name": "ECODIM, Paroisse de Limete",
   "short_name": "ECODIM",
-  "description": "Application de gestion de l'ECODIM MINENFANT, Paroisse de Limete (ECC 3e CBCA).",
+  "description": "Application de gestion de l'ECODIM, Paroisse de Limete (ECC 3e CBCA).",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
